@@ -1,0 +1,13 @@
+/* MultiLingual – editor preview (only loaded inside the translation editor) */
+mlg-t { cursor: text; }
+mlg-t.mlg-hover, [data-mlg-attr].mlg-hover { outline: 1px dashed #4f5bd5 !important; outline-offset: 2px; }
+mlg-t.mlg-selected, [data-mlg-attr].mlg-selected { outline: 2px solid #4f5bd5 !important; outline-offset: 2px; background: rgba(79, 91, 213, .08); }
+#mlg-pencil {
+	position: fixed; z-index: 2147483647; display: none; width: 34px; height: 34px; padding: 0; margin: 0;
+	border: 1px solid #1d2327; border-radius: 4px; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .2); cursor: pointer;
+}
+#mlg-pencil::before {
+	content: ""; position: absolute; inset: 7px;
+	background: no-repeat center / 20px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2346b450' d='M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z'/%3E%3C/svg%3E");
+}
+#mlg-pencil:hover { background: #f0f6fc; }

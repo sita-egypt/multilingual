@@ -7,6 +7,9 @@
  * other byte of the page is left as it was, so theme/builder markup, inline
  * JSON, SVG and scripts are never re-serialized.
  *
+ * In editor preview mode (see MLG_Editor) every translatable text is also
+ * marked so the visual editor can select it.
+ *
  * @package MultiLingual
  */
 
@@ -19,6 +22,9 @@ class MLG_Translator {
 
 	/** Elements whose content is never translated (attributes may still be). */
 	const SKIP_CONTENT = array( 'textarea', 'code', 'kbd', 'samp', 'svg', 'math', 'noscript', 'template' );
+
+	/** Elements whose text may be translated but must not contain markup (editor markers). */
+	const NO_MARKUP = array( 'title', 'option' );
 
 	const VOID = array( 'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr' );
 
@@ -35,9 +41,6 @@ class MLG_Translator {
 	}
 
 	public function should_translate() {
-		if ( $this->router->is_default() ) {
-			return false;
-		}
 		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || is_feed() || is_robots() || is_trackback() || is_customize_preview() ) {
 			return false;
 		}
@@ -46,6 +49,12 @@ class MLG_Translator {
 			if ( isset( $_GET[ $param ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 				return false;
 			}
+		}
+		if ( $this->router->is_excluded_path() ) {
+			return false;
+		}
+		if ( $this->router->is_default() && ! MLG_Editor::is_preview() ) {
+			return false;
 		}
 		return (bool) apply_filters( 'mlg_should_translate', true, $this->router->current );
 	}
@@ -84,8 +93,8 @@ class MLG_Translator {
 	/**
 	 * Translate a full HTML document or fragment.
 	 *
-	 * @param string $html HTML.
-	 * @param string $lang Target language code.
+	 * @param string $html    HTML.
+	 * @param string $lang    Target language code.
 	 * @param bool   $is_page Whether this is the main page output (collect strings, rewrite links).
 	 * @return string
 	 */
@@ -100,14 +109,22 @@ class MLG_Translator {
 			return $html;
 		}
 
+		$preview    = $is_page && MLG_Editor::is_preview();
+		$is_default = $this->router->is_default( $lang );
 		$exclude    = MLG_Settings::exclude_classes();
+		$mt_exclude = MLG_Settings::list_setting( 'mt_exclude_classes' );
 		$text_jobs  = array(); // token index => original key.
 		$attr_jobs  = array(); // token index => [ [ attr name, original key ] ... ].
 		$link_jobs  = array(); // token index => true.
-		$originals  = array();
+		$originals  = array(); // original => type.
+		$no_mt      = array(); // originals that must not be machine-translated.
 		$skip_tag   = null;
 		$skip_depth = 0;
+		$mt_tag     = null;
+		$mt_depth   = 0;
+		$no_markup  = null; // Inside <title> / <option>.
 		$count      = count( $tokens );
+		$links      = $is_page && ! $is_default && MLG_Settings::get( 'force_custom_links' );
 
 		for ( $i = 0; $i < $count; $i++ ) {
 			$token = $tokens[ $i ];
@@ -118,8 +135,13 @@ class MLG_Translator {
 				}
 				$key = $this->normalize( $token );
 				if ( null !== $key ) {
-					$text_jobs[ $i ]   = $key;
-					$originals[ $key ] = true;
+					$text_jobs[ $i ] = array( $key, null === $no_markup );
+					if ( ! isset( $originals[ $key ] ) ) {
+						$originals[ $key ] = null !== $no_markup ? $no_markup : 'text';
+					}
+					if ( null !== $mt_tag ) {
+						$no_mt[ $key ] = true;
+					}
 				}
 				continue;
 			}
@@ -151,6 +173,19 @@ class MLG_Translator {
 				}
 				continue;
 			}
+			if ( null !== $mt_tag && $name === $mt_tag ) {
+				if ( $closing ) {
+					--$mt_depth;
+				} elseif ( ! $self_closing ) {
+					++$mt_depth;
+				}
+				if ( $mt_depth <= 0 ) {
+					$mt_tag = null;
+				}
+			}
+			if ( in_array( $name, self::NO_MARKUP, true ) ) {
+				$no_markup = $closing ? null : $name;
+			}
 			if ( $closing ) {
 				continue;
 			}
@@ -164,30 +199,40 @@ class MLG_Translator {
 				}
 				continue;
 			}
+			if ( null === $mt_tag && $mt_exclude && ! $self_closing && $this->has_class( $attrs, $mt_exclude ) ) {
+				$mt_tag   = $name;
+				$mt_depth = 1;
+			}
 
 			// Translatable attributes.
 			$jobs = array();
 			foreach ( $attrs as $attr => $value ) {
+				$is_meta      = 'content' === $attr && 'meta' === $name && $this->is_translatable_meta( $attrs );
 				$translatable = in_array( $attr, self::ATTRS, true )
 					|| ( 'value' === $attr && 'input' === $name && isset( $attrs['type'] ) && in_array( strtolower( $attrs['type'] ), array( 'submit', 'button', 'reset' ), true ) )
-					|| ( 'content' === $attr && 'meta' === $name && $this->is_translatable_meta( $attrs ) );
+					|| $is_meta;
 				if ( ! $translatable ) {
 					continue;
 				}
 				$key = $this->normalize( $value );
 				if ( null !== $key ) {
-					$jobs[]            = array( $attr, $key );
-					$originals[ $key ] = true;
+					$jobs[] = array( $attr, $key );
+					if ( ! isset( $originals[ $key ] ) ) {
+						$originals[ $key ] = $is_meta ? 'meta' : ( 'title' === $attr ? 'title_attr' : $attr );
+					}
+					if ( null !== $mt_tag ) {
+						$no_mt[ $key ] = true;
+					}
 				}
 			}
 			if ( $jobs ) {
 				$attr_jobs[ $i ] = $jobs;
 			}
 
-			if ( $is_page && ( 'a' === $name || 'form' === $name ) && ! isset( $attrs['data-mlg-lang'] ) && ! isset( $attrs['hreflang'] ) ) {
+			if ( $links && ( 'a' === $name || 'form' === $name ) && ! isset( $attrs['data-mlg-lang'] ) && ! isset( $attrs['hreflang'] ) ) {
 				$link_jobs[ $i ] = true;
 			}
-			if ( $is_page && 'meta' === $name && isset( $attrs['property'] ) && 'og:locale' === strtolower( $attrs['property'] ) ) {
+			if ( $is_page && ! $is_default && 'meta' === $name && isset( $attrs['property'] ) && 'og:locale' === strtolower( $attrs['property'] ) ) {
 				$link_jobs[ $i ] = true;
 			}
 
@@ -197,47 +242,113 @@ class MLG_Translator {
 			}
 		}
 
+		if ( ! $originals ) {
+			return $preview ? $this->inject_preview( implode( '', $tokens ), $lang, array(), array() ) : implode( '', $tokens );
+		}
+
 		// One lookup for the whole page.
-		$translations = array();
-		if ( $originals ) {
-			// Search and 404 pages echo visitor input, so they never add strings.
-			$collect = $is_page && MLG_Settings::get( 'collect_strings' ) && ! is_search() && ! is_404();
-			$result  = MLG_DB::lookup( array_keys( $originals ), $lang, $collect, $is_page ? $this->router->neutral_path() : '' );
+		// Search and 404 pages echo visitor input, so they never add strings (the editor always collects).
+		$collect = $is_page && ! is_search() && ! is_404() && ( $preview || MLG_Settings::get( 'collect_strings' ) );
+		$path    = $is_page ? $this->router->neutral_path() : '';
+		$keys    = array_keys( $originals );
 
-			$translations = $result['translations'];
-
-			if ( $is_page && MLG_Settings::get( 'auto_translate' ) && $result['untranslated'] && MLG_Machine::is_configured() ) {
-				$machine = MLG_Machine::translate_and_store( array_slice( $result['untranslated'], 0, self::MT_PER_REQUEST ), $lang );
-				if ( is_array( $machine ) ) {
-					$translations = array_merge( $translations, $machine );
+		$all = array();
+		if ( $preview ) {
+			$all          = MLG_DB::lookup_all( $keys, array_keys( MLG_Settings::translation_languages() ), $collect, $path );
+			$translations = array();
+			foreach ( $all as $original => $row ) {
+				if ( isset( $row['t'][ $lang ] ) ) {
+					$translations[ $original ] = $row['t'][ $lang ];
 				}
 			}
+			$untranslated = $is_default ? array() : array_values( array_diff( $keys, array_keys( $translations ) ) );
+		} else {
+			$result       = MLG_DB::lookup( $keys, $lang, $collect, $path );
+			$translations = $result['translations'];
+			$untranslated = $result['untranslated'];
+		}
 
-			// Remember which strings this page has, for the "Translate this page" editor link.
-			if ( $is_page && is_user_logged_in() && current_user_can( 'manage_options' ) ) {
-				set_transient( 'mlg_page_' . md5( $this->router->neutral_path() ), array_map( array( 'MLG_DB', 'hash' ), array_keys( $originals ) ), WEEK_IN_SECONDS );
+		if ( $is_page && ! $is_default && $untranslated && MLG_Machine::auto_allowed() ) {
+			$candidates = array_slice( array_values( array_diff( $untranslated, array_keys( $no_mt ) ) ), 0, self::MT_PER_REQUEST );
+			$machine    = $candidates ? MLG_Machine::translate_and_store( $candidates, $lang ) : array();
+			if ( is_array( $machine ) ) {
+				$translations = array_merge( $translations, $machine );
+				foreach ( $machine as $original => $text ) {
+					$all[ $original ]['t'][ $lang ] = $text;
+					$all[ $original ]['s'][ $lang ] = MLG_DB::STATUS_MACHINE;
+				}
 			}
+		}
+
+		// Remember which strings this page has, for the "Translate this page" link.
+		if ( $is_page && is_user_logged_in() && current_user_can( 'manage_options' ) ) {
+			set_transient( 'mlg_page_' . md5( $path ), array_map( array( 'MLG_DB', 'hash' ), $keys ), WEEK_IN_SECONDS );
 		}
 
 		// Apply.
-		foreach ( $text_jobs as $i => $key ) {
-			if ( isset( $translations[ $key ] ) ) {
-				preg_match( '/^(\s*)(.*?)(\s*)$/su', $tokens[ $i ], $ws );
-				$tokens[ $i ] = ( isset( $ws[1] ) ? $ws[1] : '' ) . $this->escape_text( $translations[ $key ] ) . ( isset( $ws[3] ) ? $ws[3] : '' );
+		foreach ( $text_jobs as $i => $job ) {
+			list( $key, $markup_ok ) = $job;
+			$has = ! $is_default && isset( $translations[ $key ] );
+			if ( ! $has && ! ( $preview && $markup_ok ) ) {
+				continue;
 			}
+			preg_match( '/^(\s*)(.*?)(\s*)$/su', $tokens[ $i ], $ws );
+			$inner = $has ? $this->escape_text( $translations[ $key ] ) : ( isset( $ws[2] ) ? $ws[2] : '' );
+			if ( $preview && $markup_ok ) {
+				$inner = '<mlg-t data-mlg-h="' . MLG_DB::hash( $key ) . '">' . $inner . '</mlg-t>';
+			}
+			$tokens[ $i ] = ( isset( $ws[1] ) ? $ws[1] : '' ) . $inner . ( isset( $ws[3] ) ? $ws[3] : '' );
 		}
 		foreach ( $attr_jobs as $i => $jobs ) {
+			$marks = array();
 			foreach ( $jobs as $job ) {
-				if ( isset( $translations[ $job[1] ] ) ) {
+				if ( ! $is_default && isset( $translations[ $job[1] ] ) ) {
 					$tokens[ $i ] = $this->replace_attribute( $tokens[ $i ], $job[0], $translations[ $job[1] ] );
 				}
+				$marks[] = $job[0] . ':' . MLG_DB::hash( $job[1] );
+			}
+			if ( $preview && 0 !== stripos( $tokens[ $i ], '<meta' ) ) {
+				$tokens[ $i ] = preg_replace( '~\s*(/?)>$~', ' data-mlg-attr="' . esc_attr( implode( ';', $marks ) ) . '"$1>', $tokens[ $i ], 1 );
 			}
 		}
 		foreach ( $link_jobs as $i => $unused ) {
 			$tokens[ $i ] = $this->localize_tag_links( $tokens[ $i ], $lang );
 		}
 
-		return implode( '', $tokens );
+		$html = implode( '', $tokens );
+		return $preview ? $this->inject_preview( $html, $lang, $originals, $all ) : $html;
+	}
+
+	/**
+	 * Add the editor's string list and preview script to a page.
+	 */
+	private function inject_preview( $html, $lang, array $originals, array $all ) {
+		$strings = array();
+		foreach ( $originals as $original => $type ) {
+			$strings[] = array(
+				'h'    => MLG_DB::hash( $original ),
+				'o'    => $original,
+				'type' => $type,
+				't'    => isset( $all[ $original ]['t'] ) ? (object) $all[ $original ]['t'] : new stdClass(),
+				's'    => isset( $all[ $original ]['s'] ) ? (object) $all[ $original ]['s'] : new stdClass(),
+			);
+		}
+		$urls = array();
+		foreach ( MLG_Settings::languages() as $code => $l ) {
+			$urls[ $code ] = $this->router->url_for_language( $code );
+		}
+		$data = array(
+			'lang'    => $lang,
+			'url'     => MLG_Editor::clean_url( $this->router->current_url() ),
+			'urls'    => $urls,
+			'strings' => $strings,
+		);
+		$inject  = '<script type="application/json" id="mlg-preview-data">' . wp_json_encode( $data, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE ) . '</script>';
+		$inject .= '<link rel="stylesheet" href="' . esc_url( MLG_URL . 'assets/css/preview.css?ver=' . MLG_VERSION ) . '">';
+		$inject .= '<script src="' . esc_url( MLG_URL . 'assets/js/preview.js?ver=' . MLG_VERSION ) . '"></script>';
+
+		$pos = strripos( $html, '</body>' );
+		return false === $pos ? $html . $inject : substr_replace( $html, $inject, $pos, 0 );
 	}
 
 	/**
@@ -261,14 +372,18 @@ class MLG_Translator {
 		$text = html_entity_decode( (string) $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 		$text = preg_replace( '/[\s\x{00A0}]+/u', ' ', $text );
 		$text = trim( (string) $text );
+		if ( '' === $text || strlen( $text ) > 10000 ) {
+			return null;
+		}
 		// Needs at least two letters in a row: skips numbers, dates (2026-09-01T11:33), symbols.
-		if ( '' === $text || ! preg_match( '/\p{L}\p{L}|[\x{3040}-\x{9FFF}\x{AC00}-\x{D7AF}]/u', $text ) ) {
-			return null;
+		$has_words = preg_match( '/\p{L}\p{L}|[\x{3040}-\x{9FFF}\x{AC00}-\x{D7AF}]/u', $text );
+		if ( ! $has_words ) {
+			// Optional: numbers such as phone numbers (Translate numbers and numerals).
+			if ( ! MLG_Settings::get( 'translate_numbers' ) || ! preg_match( '/\p{N}/u', $text ) ) {
+				return null;
+			}
 		}
-		if ( strlen( $text ) > 10000 ) {
-			return null;
-		}
-		// Skip URLs, e-mails and things that look like code.
+		// Skip URLs and e-mails.
 		if ( preg_match( '#^(https?://|www\.|mailto:|tel:)\S+$#i', $text ) || preg_match( '/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i', $text ) ) {
 			return null;
 		}
@@ -297,6 +412,13 @@ class MLG_Translator {
 		return $attrs;
 	}
 
+	private function has_class( array $attrs, array $classes ) {
+		if ( empty( $attrs['class'] ) ) {
+			return false;
+		}
+		return (bool) array_intersect( preg_split( '/\s+/', $attrs['class'], -1, PREG_SPLIT_NO_EMPTY ), $classes );
+	}
+
 	private function is_excluded( array $attrs, array $exclude ) {
 		if ( isset( $attrs['translate'] ) && 'no' === strtolower( $attrs['translate'] ) ) {
 			return true;
@@ -304,13 +426,7 @@ class MLG_Translator {
 		if ( isset( $attrs['data-no-translation'] ) || isset( $attrs['data-mlg-skip'] ) || ( isset( $attrs['id'] ) && 'wpadminbar' === $attrs['id'] ) ) {
 			return true;
 		}
-		if ( ! empty( $attrs['class'] ) ) {
-			$classes = preg_split( '/\s+/', $attrs['class'], -1, PREG_SPLIT_NO_EMPTY );
-			if ( array_intersect( $classes, $exclude ) ) {
-				return true;
-			}
-		}
-		return false;
+		return $this->has_class( $attrs, $exclude );
 	}
 
 	private function is_translatable_meta( array $attrs ) {

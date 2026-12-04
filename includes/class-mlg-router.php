@@ -32,6 +32,9 @@ class MLG_Router {
 			add_filter( 'determine_locale', array( $this, 'filter_locale' ), PHP_INT_MAX );
 		}
 
+		if ( ! $this->is_default() ) {
+			add_filter( 'option_date_format', array( $this, 'date_format' ) );
+		}
 		add_action( 'after_setup_theme', array( $this, 'set_text_direction' ), 0 );
 		add_filter( 'language_attributes', array( $this, 'language_attributes' ), 99 );
 		add_filter( 'body_class', array( $this, 'body_class' ) );
@@ -124,7 +127,55 @@ class MLG_Router {
 		if ( ! apply_filters( 'mlg_filter_home_url', true, $url, $path ) ) {
 			return $url;
 		}
-		return $this->convert_url( $url, $this->current );
+		$new = $this->convert_url( $url, $this->current );
+		// "Force slash at end of home url": /ar -> /ar/.
+		if ( MLG_Settings::get( 'force_slash' ) && '' === trim( (string) $path, '/' ) && false === strpos( $new, '?' ) && false === strpos( $new, '#' ) ) {
+			$new = trailingslashit( $new );
+		}
+		return $new;
+	}
+
+	/**
+	 * "Do not translate certain paths": the current page matches one of the excluded paths.
+	 * Paths are relative to the site home, "*" at the end matches anything after it.
+	 */
+	public function is_excluded_path( $path = null ) {
+		$rules = MLG_Settings::list_setting( 'exclude_paths' );
+		if ( ! $rules ) {
+			return false;
+		}
+		// Compare with a trailing slash: "/about/" (root is "/").
+		$path = rtrim( '/' . trim( null === $path ? $this->neutral_path() : $path, '/' ), '/' ) . '/';
+		$home = $this->home_path();
+		foreach ( $rules as $rule ) {
+			$rule = (string) wp_parse_url( trim( $rule ), PHP_URL_PATH );
+			if ( '' !== $home && 0 === stripos( $rule, $home . '/' ) ) {
+				$rule = substr( $rule, strlen( $home ) );
+			}
+			$rule = '/' . ltrim( $rule, '/' );
+			if ( '*' === substr( $rule, -1 ) ) {
+				// "/blog/*" matches /blog/ and everything below; "/blog*" also matches /blog-news/.
+				if ( 0 === stripos( $path, rtrim( $rule, '*' ) ) ) {
+					return true;
+				}
+			} elseif ( strtolower( rtrim( $rule, '/' ) . '/' ) === strtolower( $path ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public function date_format( $format ) {
+		$formats = MLG_Settings::get( 'date_formats', array() );
+		return ( is_array( $formats ) && ! empty( $formats[ $this->current ] ) ) ? $formats[ $this->current ] : $format;
+	}
+
+	/**
+	 * Language code formatted for HTML/hreflang: "region" (en-US) or "short" (en).
+	 */
+	public static function format_code( $code, $format = 'region' ) {
+		$code = str_replace( '_', '-', $code );
+		return 'short' === $format ? strtolower( strtok( $code, '-' ) ) : $code;
 	}
 
 	/**
@@ -238,7 +289,7 @@ class MLG_Router {
 		if ( is_admin() ) {
 			return $output;
 		}
-		$lang   = str_replace( '_', '-', $this->current );
+		$lang   = self::format_code( $this->current, MLG_Settings::get( 'html_lang_format', 'region' ) );
 		$output = preg_replace( '/\s*\bdir=("|\')[^"\']*\1/i', '', $output );
 		if ( preg_match( '/\blang=("|\')[^"\']*\1/i', $output ) ) {
 			$output = preg_replace( '/\blang=("|\')[^"\']*\1/i', 'lang="' . esc_attr( $lang ) . '"', $output );
@@ -263,19 +314,30 @@ class MLG_Router {
 		if ( is_404() || is_search() || count( MLG_Settings::languages() ) < 2 ) {
 			return;
 		}
+		$format = MLG_Settings::get( 'hreflang_format', 'both' );
+		$done   = array();
 		foreach ( MLG_Settings::languages() as $code => $l ) {
-			printf(
-				'<link rel="alternate" hreflang="%s" href="%s" data-mlg-lang="%s" />' . "\n",
-				esc_attr( strtolower( str_replace( '_', '-', $code ) ) ),
-				esc_url( $this->url_for_language( $code ) ),
-				esc_attr( $code )
-			);
+			$url   = $this->url_for_language( $code );
+			$codes = array();
+			if ( 'short' !== $format ) {
+				$codes[] = strtolower( self::format_code( $code, 'region' ) );
+			}
+			if ( 'region' !== $format ) {
+				$codes[] = self::format_code( $code, 'short' );
+			}
+			foreach ( array_unique( $codes ) as $hreflang ) {
+				if ( isset( $done[ $hreflang ] ) ) {
+					continue; // e.g. en_US and en_GB both shorten to "en".
+				}
+				$done[ $hreflang ] = true;
+				printf( '<link rel="alternate" hreflang="%s" href="%s" data-mlg-lang="%s" />' . "\n", esc_attr( $hreflang ), esc_url( $url ), esc_attr( $code ) );
+			}
 		}
-		printf(
-			'<link rel="alternate" hreflang="x-default" href="%s" data-mlg-lang="%s" />' . "\n",
-			esc_url( $this->url_for_language( MLG_Settings::default_language() ) ),
-			esc_attr( MLG_Settings::default_language() )
-		);
+		$xdefault = MLG_Settings::get( 'xdefault_lang' );
+		if ( 'none' !== $xdefault ) {
+			$xdefault = MLG_Settings::language( $xdefault ) ? $xdefault : MLG_Settings::default_language();
+			printf( '<link rel="alternate" hreflang="x-default" href="%s" data-mlg-lang="%s" />' . "\n", esc_url( $this->url_for_language( $xdefault ) ), esc_attr( $xdefault ) );
+		}
 	}
 
 	public function maybe_redirect() {

@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       MultiLingual
  * Description:       Translate your whole WordPress site (any theme or page builder) into multiple languages. Language URLs (/ar/, /fr/ ...), a translation editor, a language switcher, hreflang tags, RTL support and optional machine translation (Google / DeepL).
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            MultiLingual
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'MLG_VERSION', '1.0.0' );
+define( 'MLG_VERSION', '1.1.0' );
 define( 'MLG_DB_VERSION', '1' );
 define( 'MLG_FILE', __FILE__ );
 define( 'MLG_DIR', plugin_dir_path( __FILE__ ) );
@@ -27,9 +27,11 @@ require_once MLG_DIR . 'includes/class-mlg-router.php';
 require_once MLG_DIR . 'includes/class-mlg-machine.php';
 require_once MLG_DIR . 'includes/class-mlg-translator.php';
 require_once MLG_DIR . 'includes/class-mlg-switcher.php';
+require_once MLG_DIR . 'includes/class-mlg-editor.php';
 require_once MLG_DIR . 'includes/functions.php';
 
 if ( is_admin() ) {
+	require_once MLG_DIR . 'admin/class-mlg-settings-page.php';
 	require_once MLG_DIR . 'admin/class-mlg-admin.php';
 }
 
@@ -50,6 +52,9 @@ final class MLG_Plugin {
 	/** @var MLG_Switcher */
 	public $switcher;
 
+	/** @var MLG_Editor */
+	public $editor;
+
 	/** @var MLG_Admin|null */
 	public $admin;
 
@@ -66,6 +71,7 @@ final class MLG_Plugin {
 		$this->router     = new MLG_Router();
 		$this->translator = new MLG_Translator( $this->router );
 		$this->switcher   = new MLG_Switcher( $this->router );
+		$this->editor     = new MLG_Editor( $this->router );
 
 		if ( is_admin() ) {
 			$this->admin = new MLG_Admin( $this->router );

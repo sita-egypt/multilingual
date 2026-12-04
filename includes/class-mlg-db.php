@@ -121,6 +121,61 @@ class MLG_DB {
 	}
 
 	/**
+	 * Translations of many originals in every given language (editor preview).
+	 *
+	 * @return array original => [ 't' => lang => text, 's' => lang => status ]
+	 */
+	public static function lookup_all( array $originals, array $langs, $collect = false, $url = '' ) {
+		global $wpdb;
+		$s = self::strings_table();
+		$t = self::translations_table();
+
+		$by_hash = array();
+		foreach ( $originals as $o ) {
+			$by_hash[ self::hash( $o ) ] = $o;
+		}
+		$out   = array();
+		$found = array();
+		foreach ( array_chunk( array_keys( $by_hash ), 300 ) as $chunk ) {
+			$ph   = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT s.hash, tr.lang, tr.translated, tr.status FROM {$s} s LEFT JOIN {$t} tr ON tr.string_id = s.id WHERE s.hash IN ({$ph})", $chunk ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			foreach ( (array) $rows as $row ) {
+				$found[ $row->hash ] = true;
+				if ( null !== $row->lang && in_array( $row->lang, $langs, true ) ) {
+					$o                           = $by_hash[ $row->hash ];
+					$out[ $o ]['t'][ $row->lang ] = $row->translated;
+					$out[ $o ]['s'][ $row->lang ] = (int) $row->status;
+				}
+			}
+		}
+		$missing = array_diff_key( $by_hash, $found );
+		if ( $collect && $missing ) {
+			self::insert_originals( array_slice( $missing, 0, (int) apply_filters( 'mlg_max_new_strings_per_request', 300 ), true ), $url );
+		}
+		return $out;
+	}
+
+	/**
+	 * All translations of the given string ids.
+	 *
+	 * @return array id => [ 't' => lang => text, 's' => lang => status ]
+	 */
+	public static function translations_for_ids( array $ids ) {
+		global $wpdb;
+		$ids = array_filter( array_map( 'intval', $ids ) );
+		if ( ! $ids ) {
+			return array();
+		}
+		$rows = $wpdb->get_results( 'SELECT string_id, lang, translated, status FROM ' . self::translations_table() . ' WHERE string_id IN (' . implode( ',', $ids ) . ')' ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$out  = array();
+		foreach ( (array) $rows as $row ) {
+			$out[ (int) $row->string_id ]['t'][ $row->lang ] = $row->translated;
+			$out[ (int) $row->string_id ]['s'][ $row->lang ] = (int) $row->status;
+		}
+		return $out;
+	}
+
+	/**
 	 * @param array  $by_hash hash => original.
 	 * @param string $url     Page path.
 	 */

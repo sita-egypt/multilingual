@@ -16,6 +16,29 @@ A WordPress plugin that translates a whole site (any theme or page builder, incl
 | **Switchers** | A floating switcher, a menu item in any theme menu location, the shortcodes `[multilingual]` / `[multilingual style="list"]`, and `mlg_language_switcher()`. |
 | **Machine translation** | Optional, through Google Cloud Translation v2 or DeepL (free and pro keys). It can be run on demand from the editor, or automatically on page view (at most 60 strings per request). Machine translations are flagged and never overwrite your own edits. |
 
+## Visual translation editor
+
+Open it from **MultiLingual Editor** in the admin bar, from *MultiLingual → Settings → Translate Site*, or with *Open visual editor* on the Translations screen.
+
+* The left sidebar has a **Translation Editor** tab and a **String Translation** tab. On the right, the live page loads in an iframe.
+* Hover any text, image alt, placeholder or button and click the **pencil** to select it. You can also pick it from the *Strings on this page* dropdown, which is grouped into texts, attributes and SEO/page title and can be filtered.
+* **From original string** shows the source text. There is one **To {language}** box per language, each with a status (translated, machine or not translated) and **Discard changes**. If an engine is configured, a **Machine translate** suggestion is available.
+* **Save** (or Ctrl+S) stores the translation. The page in the iframe updates live while you type.
+* **Undo / redo** apply to saved changes. Arrows step to the previous or next string. **View website in** switches the iframe's language, and **View website as** shows the page as the current user or a logged-out visitor.
+* Links clicked inside the preview stay in the editor, so you can browse and translate page after page.
+* **String Translation** searches every collected string on the site, filtered by status and language, and edits it in the same form.
+* Preview mode requires `manage_options` and a nonce. It is never cached and sends `noindex`.
+
+## Settings (tabs)
+
+| Tab | Options |
+|---|---|
+| General | Default language; all languages (add from 40+ or a custom code, display name, slug, RTL, order, remove); language names (native, English or code); force language in custom links |
+| Language Switcher | Floating switcher on/off, type (dropdown or side by side), position; menu location; open on click or hover; opposite-language button; size, colors, border width and radius; custom CSS; live preview |
+| Automatic Translation | Enable; engine (Google or DeepL) and API key; test API credentials; block crawlers; daily character limit with today's usage; exclude words (kept untranslated inside sentences); exclude classes from machine translation only |
+| Translate Site | Opens the visual editor |
+| Advanced | Exclude classes; do-not-translate paths (with `*` wildcard); collect strings; translate numbers; x-default language; HTML lang format; hreflang format; date format per language; force trailing slash on home; delete data on uninstall |
+
 ## Excluding content
 
 Add the class `notranslate` or the attribute `data-no-translation` (or `translate="no"`) to any element. You can list more classes under *Settings → Never translate*. The contents of `<script>`, `<style>`, `<code>`, `<textarea>` and `<svg>` are never translated.
@@ -43,6 +66,9 @@ Filters: `mlg_should_translate`, `mlg_filter_home_url`, `mlg_normalized_string`,
 
 * Text is translated node by node. `Click <a>here</a> now` is three separate strings, which matters for languages with different word order.
 * URL slugs are not translated: `/ar/about-us/` keeps the English slug.
+* There are no flag icons. The switcher shows language names or codes.
+* The default language cannot have its own subdirectory (`/en/`).
+* There is no translation memory: similar strings are not reused.
 * Content loaded by AJAX is not passed through the translator, but it inherits the language from the referring page's URL (locale and links).
 * Don't run it alongside another translation plugin such as TranslatePress. An admin notice warns you if one is active.
 

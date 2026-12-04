@@ -28,6 +28,9 @@ class MLG_Machine {
 		if ( ! self::is_configured() ) {
 			return new WP_Error( 'mlg_mt_not_configured', __( 'Machine translation is not configured.', 'multilingual' ) );
 		}
+		if ( self::limit_reached() ) {
+			return new WP_Error( 'mlg_mt_limit', __( 'The daily machine translation character limit has been reached.', 'multilingual' ) );
+		}
 		$source = MLG_Settings::language( MLG_Settings::default_language() );
 		$dest   = MLG_Settings::language( $target );
 		if ( ! $source || ! $dest ) {
@@ -36,19 +39,104 @@ class MLG_Machine {
 
 		$out = array();
 		foreach ( array_chunk( $texts, 50 ) as $chunk ) {
-			$result = 'deepl' === MLG_Settings::get( 'mt_provider' )
-				? self::deepl( $chunk, $source['mt'], $dest['mt'] )
-				: self::google( $chunk, $source['mt'], $dest['mt'] );
+			// Sent as HTML so words from "Exclude strings from automatic translation" can be protected with translate="no".
+			$payload = array_map( array( __CLASS__, 'protect' ), $chunk );
+			$result  = 'deepl' === MLG_Settings::get( 'mt_provider' )
+				? self::deepl( $payload, $source['mt'], $dest['mt'] )
+				: self::google( $payload, $source['mt'], $dest['mt'] );
 			if ( is_wp_error( $result ) ) {
 				return $out ? $out : $result;
 			}
+			self::record_usage( $chunk );
 			foreach ( $chunk as $i => $original ) {
 				if ( isset( $result[ $i ] ) && '' !== $result[ $i ] ) {
-					$out[ $original ] = $result[ $i ];
+					$out[ $original ] = trim( html_entity_decode( wp_strip_all_tags( $result[ $i ] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 				}
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Escape a text for HTML-mode translation and wrap excluded words in translate="no".
+	 */
+	public static function protect( $text ) {
+		$html  = htmlspecialchars( $text, ENT_NOQUOTES, 'UTF-8' );
+		$words = MLG_Settings::list_setting( 'mt_exclude_strings' );
+		if ( $words ) {
+			usort(
+				$words,
+				function ( $a, $b ) {
+					return strlen( $b ) - strlen( $a );
+				}
+			);
+			$quoted = array_map(
+				function ( $w ) {
+					return preg_quote( htmlspecialchars( $w, ENT_NOQUOTES, 'UTF-8' ), '/' );
+				},
+				$words
+			);
+			$html   = preg_replace( '/(' . implode( '|', $quoted ) . ')/iu', '<span translate="no" class="notranslate">$1</span>', $html );
+		}
+		return $html;
+	}
+
+	/**
+	 * Whether texts may be machine-translated automatically during this page view.
+	 */
+	public static function auto_allowed() {
+		if ( ! MLG_Settings::get( 'auto_translate' ) || ! self::is_configured() ) {
+			return false;
+		}
+		if ( MLG_Settings::get( 'mt_block_crawlers' ) ) {
+			$ua = isset( $_SERVER['HTTP_USER_AGENT'] ) ? strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) ) : '';
+			if ( '' === $ua || preg_match( '/bot|crawl|spider|slurp|facebookexternalhit|bingpreview|mediapartners|curl|wget|python|httpclient|headless|lighthouse/', $ua ) ) {
+				return false;
+			}
+		}
+		return ! self::limit_reached();
+	}
+
+	/**
+	 * Characters machine-translated today.
+	 */
+	public static function usage_today() {
+		$usage = get_option( 'mlg_mt_usage', array() );
+		return ( is_array( $usage ) && isset( $usage['date'] ) && gmdate( 'Y-m-d' ) === $usage['date'] ) ? (int) $usage['chars'] : 0;
+	}
+
+	public static function limit_reached() {
+		$limit = (int) MLG_Settings::get( 'mt_char_limit', 0 );
+		return $limit > 0 && self::usage_today() >= $limit;
+	}
+
+	private static function record_usage( array $texts ) {
+		$chars = 0;
+		foreach ( $texts as $t ) {
+			$chars += function_exists( 'mb_strlen' ) ? mb_strlen( $t ) : strlen( $t );
+		}
+		update_option( 'mlg_mt_usage', array( 'date' => gmdate( 'Y-m-d' ), 'chars' => self::usage_today() + $chars ), false );
+	}
+
+	/**
+	 * Check the configured engine and key with a tiny request.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function test() {
+		$langs = MLG_Settings::translation_languages();
+		if ( ! $langs ) {
+			return new WP_Error( 'mlg_mt_language', __( 'Add a translation language first.', 'multilingual' ) );
+		}
+		$source = MLG_Settings::language( MLG_Settings::default_language() );
+		$dest   = reset( $langs );
+		$result = 'deepl' === MLG_Settings::get( 'mt_provider' )
+			? self::deepl( array( 'Hello' ), $source['mt'], $dest['mt'] )
+			: self::google( array( 'Hello' ), $source['mt'], $dest['mt'] );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		return isset( $result[0] ) && '' !== $result[0] ? true : new WP_Error( 'mlg_mt_empty', __( 'The engine returned an empty response.', 'multilingual' ) );
 	}
 
 	private static function google( array $texts, $source, $target ) {
@@ -62,7 +150,7 @@ class MLG_Machine {
 						'q'      => $texts,
 						'source' => $source,
 						'target' => $target,
-						'format' => 'text',
+						'format' => 'html',
 					)
 				),
 			)
@@ -76,7 +164,7 @@ class MLG_Machine {
 		}
 		return array_map(
 			function ( $t ) {
-				return html_entity_decode( $t['translatedText'], ENT_QUOTES, 'UTF-8' );
+				return $t['translatedText'];
 			},
 			$data['data']['translations']
 		);
@@ -102,6 +190,7 @@ class MLG_Machine {
 						'text'        => $texts,
 						'source_lang' => strtoupper( substr( $source, 0, 2 ) ),
 						'target_lang' => $target,
+						'tag_handling' => 'html',
 					)
 				),
 			)

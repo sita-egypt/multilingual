@@ -14,11 +14,14 @@ class MLG_Admin {
 	/** @var MLG_Router */
 	private $router;
 
+	/** @var MLG_Settings_Page */
+	public $settings_page;
+
 	public function __construct( MLG_Router $router ) {
-		$this->router = $router;
+		$this->router        = $router;
+		$this->settings_page = new MLG_Settings_Page( $router );
 		add_action( 'admin_menu', array( $this, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
-		add_action( 'admin_post_mlg_save_settings', array( $this, 'save_settings' ) );
 		add_action( 'admin_post_mlg_save_translations', array( $this, 'save_translations' ) );
 		add_action( 'admin_post_mlg_export', array( $this, 'export_csv' ) );
 		add_action( 'admin_post_mlg_import', array( $this, 'import_csv' ) );
@@ -29,7 +32,7 @@ class MLG_Admin {
 	public function menu() {
 		add_menu_page( __( 'MultiLingual', 'multilingual' ), __( 'MultiLingual', 'multilingual' ), self::CAP, 'mlg-translations', array( $this, 'page_translations' ), 'dashicons-translation', 81 );
 		add_submenu_page( 'mlg-translations', __( 'Translations', 'multilingual' ), __( 'Translations', 'multilingual' ), self::CAP, 'mlg-translations', array( $this, 'page_translations' ) );
-		add_submenu_page( 'mlg-translations', __( 'Settings', 'multilingual' ), __( 'Settings', 'multilingual' ), self::CAP, 'mlg-settings', array( $this, 'page_settings' ) );
+		add_submenu_page( 'mlg-translations', __( 'Settings', 'multilingual' ), __( 'Settings', 'multilingual' ), self::CAP, 'mlg-settings', array( $this->settings_page, 'render' ) );
 	}
 
 	public function action_links( $links ) {
@@ -42,6 +45,10 @@ class MLG_Admin {
 			return;
 		}
 		wp_enqueue_style( 'mlg-admin', MLG_URL . 'assets/css/admin.css', array(), MLG_VERSION );
+		if ( false !== strpos( $hook, 'mlg-settings' ) ) {
+			wp_enqueue_style( 'mlg-switcher', MLG_URL . 'assets/css/switcher.css', array(), MLG_VERSION );
+			wp_add_inline_style( 'mlg-switcher', MLG_Switcher::inline_css() );
+		}
 		wp_enqueue_script( 'mlg-admin', MLG_URL . 'assets/js/admin.js', array(), MLG_VERSION, true );
 	}
 
@@ -67,185 +74,6 @@ class MLG_Admin {
 	}
 
 	/* ------------------------------------------------------------------ */
-	/* Settings                                                           */
-	/* ------------------------------------------------------------------ */
-
-	public function page_settings() {
-		$s         = MLG_Settings::all();
-		$langs     = MLG_Settings::languages();
-		$catalog   = MLG_Languages::catalog();
-		$locations = get_registered_nav_menus();
-		?>
-		<div class="wrap mlg-wrap">
-			<h1><?php esc_html_e( 'MultiLingual Settings', 'multilingual' ); ?></h1>
-			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<input type="hidden" name="action" value="mlg_save_settings">
-				<?php wp_nonce_field( 'mlg_save_settings' ); ?>
-
-				<h2><?php esc_html_e( 'Languages', 'multilingual' ); ?></h2>
-				<p class="description"><?php esc_html_e( 'The default language is the language your content is written in. Every other language gets its own URL prefix, e.g. /ar/about-us/.', 'multilingual' ); ?></p>
-				<table class="widefat mlg-languages">
-					<thead><tr>
-						<th class="mlg-col-drag"></th>
-						<th><?php esc_html_e( 'Default', 'multilingual' ); ?></th>
-						<th><?php esc_html_e( 'Language', 'multilingual' ); ?></th>
-						<th><?php esc_html_e( 'Display name', 'multilingual' ); ?></th>
-						<th><?php esc_html_e( 'URL slug', 'multilingual' ); ?></th>
-						<th><?php esc_html_e( 'Right-to-left', 'multilingual' ); ?></th>
-						<th><?php esc_html_e( 'Remove', 'multilingual' ); ?></th>
-					</tr></thead>
-					<tbody>
-					<?php foreach ( $langs as $code => $l ) : ?>
-						<tr>
-							<td class="mlg-col-drag"><span class="mlg-move" data-dir="up" title="<?php esc_attr_e( 'Move up', 'multilingual' ); ?>">▲</span><span class="mlg-move" data-dir="down" title="<?php esc_attr_e( 'Move down', 'multilingual' ); ?>">▼</span></td>
-							<td><input type="radio" name="default_language" value="<?php echo esc_attr( $code ); ?>" <?php checked( $code, $s['default_language'] ); ?>></td>
-							<td><strong><?php echo esc_html( $l['english'] ); ?></strong><br><code><?php echo esc_html( $code ); ?></code>
-								<input type="hidden" name="languages[<?php echo esc_attr( $code ); ?>][code]" value="<?php echo esc_attr( $code ); ?>"></td>
-							<td><input type="text" name="languages[<?php echo esc_attr( $code ); ?>][name]" value="<?php echo esc_attr( $l['name'] ); ?>"></td>
-							<td><input type="text" class="small-text" name="languages[<?php echo esc_attr( $code ); ?>][slug]" value="<?php echo esc_attr( $l['slug'] ); ?>"></td>
-							<td><input type="checkbox" name="languages[<?php echo esc_attr( $code ); ?>][rtl]" value="1" <?php checked( $l['rtl'] ); ?>></td>
-							<td><?php if ( $code !== $s['default_language'] ) : ?><input type="checkbox" name="languages[<?php echo esc_attr( $code ); ?>][remove]" value="1"><?php endif; ?></td>
-						</tr>
-					<?php endforeach; ?>
-					</tbody>
-				</table>
-				<p class="mlg-add-language">
-					<label><?php esc_html_e( 'Add language:', 'multilingual' ); ?>
-						<select name="add_language">
-							<option value=""><?php esc_html_e( '— choose —', 'multilingual' ); ?></option>
-							<?php foreach ( $catalog as $code => $c ) : ?>
-								<?php if ( ! isset( $langs[ $code ] ) ) : ?>
-									<option value="<?php echo esc_attr( $code ); ?>"><?php echo esc_html( $c['name'] . ' — ' . $c['native'] ); ?></option>
-								<?php endif; ?>
-							<?php endforeach; ?>
-						</select>
-					</label>
-					<label><?php esc_html_e( 'or custom locale code:', 'multilingual' ); ?> <input type="text" class="small-text" name="add_custom" placeholder="sq"></label>
-				</p>
-
-				<h2><?php esc_html_e( 'Language switcher', 'multilingual' ); ?></h2>
-				<table class="form-table">
-					<tr><th><?php esc_html_e( 'Floating switcher', 'multilingual' ); ?></th>
-						<td><label><input type="checkbox" name="floater" value="1" <?php checked( $s['floater'] ); ?>> <?php esc_html_e( 'Show a floating language switcher on every page', 'multilingual' ); ?></label>
-							<select name="floater_position">
-								<?php foreach ( array( 'bottom-right', 'bottom-left', 'top-right', 'top-left' ) as $p ) : ?>
-									<option value="<?php echo esc_attr( $p ); ?>" <?php selected( $s['floater_position'], $p ); ?>><?php echo esc_html( $p ); ?></option>
-								<?php endforeach; ?>
-							</select></td></tr>
-					<tr><th><?php esc_html_e( 'Show languages as', 'multilingual' ); ?></th>
-						<td><select name="display">
-							<option value="native" <?php selected( $s['display'], 'native' ); ?>><?php esc_html_e( 'Display name (e.g. العربية)', 'multilingual' ); ?></option>
-							<option value="english" <?php selected( $s['display'], 'english' ); ?>><?php esc_html_e( 'English name (e.g. Arabic)', 'multilingual' ); ?></option>
-							<option value="code" <?php selected( $s['display'], 'code' ); ?>><?php esc_html_e( 'Short code (e.g. AR)', 'multilingual' ); ?></option>
-						</select></td></tr>
-					<tr><th><?php esc_html_e( 'Add to menu', 'multilingual' ); ?></th>
-						<td><select name="menu_location">
-							<option value=""><?php esc_html_e( '— none —', 'multilingual' ); ?></option>
-							<?php foreach ( $locations as $loc => $label ) : ?>
-								<option value="<?php echo esc_attr( $loc ); ?>" <?php selected( $s['menu_location'], $loc ); ?>><?php echo esc_html( $label ); ?></option>
-							<?php endforeach; ?>
-						</select>
-						<p class="description"><?php echo wp_kses_post( __( 'Or place <code>[multilingual]</code> (dropdown) / <code>[multilingual style="list"]</code> anywhere, or call <code>mlg_language_switcher()</code> in a template.', 'multilingual' ) ); ?></p></td></tr>
-				</table>
-
-				<h2><?php esc_html_e( 'Translation', 'multilingual' ); ?></h2>
-				<table class="form-table">
-					<tr><th><?php esc_html_e( 'Collect strings', 'multilingual' ); ?></th>
-						<td><label><input type="checkbox" name="collect_strings" value="1" <?php checked( $s['collect_strings'] ); ?>> <?php esc_html_e( 'Add new texts to the translation list when a translated page is viewed', 'multilingual' ); ?></label></td></tr>
-					<tr><th><?php esc_html_e( 'Never translate', 'multilingual' ); ?></th>
-						<td><input type="text" class="regular-text" name="exclude_classes" value="<?php echo esc_attr( $s['exclude_classes'] ); ?>" placeholder="brand-name, price">
-							<p class="description"><?php echo wp_kses_post( __( 'CSS class names, comma separated. Elements with the class <code>notranslate</code> or the attribute <code>data-no-translation</code> are always skipped.', 'multilingual' ) ); ?></p></td></tr>
-					<tr><th><?php esc_html_e( 'Machine translation', 'multilingual' ); ?></th>
-						<td><select name="mt_provider">
-							<option value="none" <?php selected( $s['mt_provider'], 'none' ); ?>><?php esc_html_e( 'Off', 'multilingual' ); ?></option>
-							<option value="google" <?php selected( $s['mt_provider'], 'google' ); ?>>Google Cloud Translation</option>
-							<option value="deepl" <?php selected( $s['mt_provider'], 'deepl' ); ?>>DeepL</option>
-						</select>
-						<input type="password" class="regular-text" name="mt_key" value="<?php echo esc_attr( $s['mt_key'] ); ?>" placeholder="<?php esc_attr_e( 'API key', 'multilingual' ); ?>" autocomplete="off"></td></tr>
-					<tr><th><?php esc_html_e( 'Automatic translation', 'multilingual' ); ?></th>
-						<td><label><input type="checkbox" name="auto_translate" value="1" <?php checked( $s['auto_translate'] ); ?>> <?php esc_html_e( 'Machine-translate missing texts automatically when a page is viewed', 'multilingual' ); ?></label>
-							<p class="description"><?php esc_html_e( 'Machine translations are saved and can be corrected in the Translations screen. Your own edits are never overwritten.', 'multilingual' ); ?></p></td></tr>
-					<tr><th><?php esc_html_e( 'Uninstall', 'multilingual' ); ?></th>
-						<td><label><input type="checkbox" name="delete_on_uninstall" value="1" <?php checked( $s['delete_on_uninstall'] ); ?>> <?php esc_html_e( 'Delete all translations and settings when the plugin is deleted', 'multilingual' ); ?></label></td></tr>
-				</table>
-				<?php submit_button(); ?>
-			</form>
-		</div>
-		<?php
-	}
-
-	public function save_settings() {
-		if ( ! current_user_can( self::CAP ) ) {
-			wp_die( esc_html__( 'Not allowed.', 'multilingual' ) );
-		}
-		check_admin_referer( 'mlg_save_settings' );
-		$in  = wp_unslash( $_POST );
-		$old = MLG_Settings::all();
-
-		$languages = array();
-		$slugs     = array();
-		foreach ( (array) ( isset( $in['languages'] ) ? $in['languages'] : array() ) as $code => $row ) {
-			$code = $this->sanitize_code( $code );
-			if ( ! $code || ! empty( $row['remove'] ) ) {
-				continue;
-			}
-			$base = MLG_Languages::get( $code );
-			$slug = sanitize_title( isset( $row['slug'] ) ? $row['slug'] : '' );
-			$slug = '' !== $slug ? $slug : $base['slug'];
-			while ( in_array( $slug, $slugs, true ) ) {
-				$slug .= '-2';
-			}
-			$slugs[]            = $slug;
-			$languages[ $code ] = array(
-				'name' => sanitize_text_field( isset( $row['name'] ) ? $row['name'] : $base['native'] ),
-				'slug' => $slug,
-				'rtl'  => empty( $row['rtl'] ) ? 0 : 1,
-			);
-		}
-		foreach ( array( isset( $in['add_language'] ) ? $in['add_language'] : '', isset( $in['add_custom'] ) ? $in['add_custom'] : '' ) as $add ) {
-			$add = $this->sanitize_code( $add );
-			if ( $add && ! isset( $languages[ $add ] ) ) {
-				$base = MLG_Languages::get( $add );
-				$slug = $base['slug'];
-				while ( in_array( $slug, $slugs, true ) ) {
-					$slug .= '-2';
-				}
-				$slugs[]           = $slug;
-				$languages[ $add ] = array( 'name' => $base['native'], 'slug' => $slug, 'rtl' => $base['rtl'] );
-			}
-		}
-
-		$default = $this->sanitize_code( isset( $in['default_language'] ) ? $in['default_language'] : '' );
-		if ( ! $default || ! isset( $languages[ $default ] ) ) {
-			$default = $old['default_language'];
-		}
-
-		$settings = array(
-			'default_language'    => $default,
-			'languages'           => $languages,
-			'floater'             => empty( $in['floater'] ) ? 0 : 1,
-			'floater_position'    => in_array( isset( $in['floater_position'] ) ? $in['floater_position'] : '', array( 'bottom-right', 'bottom-left', 'top-right', 'top-left' ), true ) ? $in['floater_position'] : 'bottom-right',
-			'display'             => in_array( isset( $in['display'] ) ? $in['display'] : '', array( 'native', 'english', 'code' ), true ) ? $in['display'] : 'native',
-			'menu_location'       => sanitize_key( isset( $in['menu_location'] ) ? $in['menu_location'] : '' ),
-			'collect_strings'     => empty( $in['collect_strings'] ) ? 0 : 1,
-			'exclude_classes'     => sanitize_text_field( isset( $in['exclude_classes'] ) ? $in['exclude_classes'] : '' ),
-			'mt_provider'         => in_array( isset( $in['mt_provider'] ) ? $in['mt_provider'] : '', array( 'none', 'google', 'deepl' ), true ) ? $in['mt_provider'] : 'none',
-			'mt_key'              => sanitize_text_field( isset( $in['mt_key'] ) ? $in['mt_key'] : '' ),
-			'auto_translate'      => empty( $in['auto_translate'] ) ? 0 : 1,
-			'delete_on_uninstall' => empty( $in['delete_on_uninstall'] ) ? 0 : 1,
-		);
-		update_option( MLG_Settings::OPTION, $settings );
-		MLG_Settings::flush();
-
-		$this->redirect_back( admin_url( 'admin.php?page=mlg-settings' ), __( 'Settings saved.', 'multilingual' ) );
-	}
-
-	private function sanitize_code( $code ) {
-		$code = preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $code );
-		return substr( $code, 0, 20 );
-	}
-
-	/* ------------------------------------------------------------------ */
 	/* Translations editor                                                */
 	/* ------------------------------------------------------------------ */
 
@@ -264,7 +92,11 @@ class MLG_Admin {
 
 	public function page_translations() {
 		$langs = MLG_Settings::translation_languages();
-		echo '<div class="wrap mlg-wrap"><h1>' . esc_html__( 'Translations', 'multilingual' ) . '</h1>';
+		echo '<div class="wrap mlg-wrap"><h1 class="wp-heading-inline">' . esc_html__( 'Translations', 'multilingual' ) . '</h1> ';
+		if ( MLG_Settings::translation_languages() ) {
+			echo '<a class="page-title-action" href="' . esc_url( MLG_Editor::editor_url() ) . '">' . esc_html__( 'Open visual editor', 'multilingual' ) . '</a>';
+		}
+		echo '<hr class="wp-header-end">';
 
 		if ( ! $langs ) {
 			echo '<p>' . wp_kses_post( sprintf( __( 'Add a second language in <a href="%s">Settings</a> first.', 'multilingual' ), esc_url( admin_url( 'admin.php?page=mlg-settings' ) ) ) ) . '</p></div>';
@@ -383,7 +215,7 @@ class MLG_Admin {
 		</form>
 
 		<h2><?php esc_html_e( 'Import / export', 'multilingual' ); ?></h2>
-		<div class="mlg-io">
+		<div class="mlg-io" id="mlg-io">
 			<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=mlg_export&lang=' . rawurlencode( $f['lang'] ) ), 'mlg_export' ) ); ?>"><?php echo esc_html( sprintf( __( 'Export %s (CSV)', 'multilingual' ), $langs[ $f['lang'] ]['english'] ) ); ?></a>
 			<form method="post" enctype="multipart/form-data" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="mlg_import">
