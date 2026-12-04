@@ -143,6 +143,8 @@ class MLG_Editor {
 				'machine'      => __( 'Machine translation', 'multilingual' ),
 				'notTranslated' => __( 'Not translated', 'multilingual' ),
 				'to'           => __( 'To %s', 'multilingual' ),
+				'google'       => __( 'Google Translate', 'multilingual' ),
+				'googleTitle'  => __( 'Open this text in Google Translate in a new tab', 'multilingual' ),
 				'progress'     => __( 'This page is %1$s%% translated into %2$s.', 'multilingual' ),
 				'progressAll'  => __( 'Translation progress of this page:', 'multilingual' ),
 				'memory'       => __( 'Suggestions from translation memory', 'multilingual' ),

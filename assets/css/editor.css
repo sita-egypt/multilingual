@@ -47,7 +47,7 @@ textarea[readonly] { background: #f6f7f7; }
 .mlg-badge.is-machine { background: #f0f6fc; color: #2271b1; }
 .mlg-badge.is-done { background: #edfaef; color: #00701a; }
 .mlg-badge.is-dirty { background: #fcf9e8; color: #8a6d00; }
-.mlg-link-btn { padding: 0; border: 0; background: none; color: #2271b1; font: inherit; font-size: 12px; cursor: pointer; }
+.mlg-link-btn { padding: 0; border: 0; background: none; color: #2271b1; font: inherit; font-size: 12px; cursor: pointer; text-decoration: none; }
 .mlg-link-btn:hover { text-decoration: underline; }
 .mlg-link-btn[disabled] { color: #a7aaad; cursor: default; text-decoration: none; }
 .mlg-empty, .mlg-hint { color: #646970; margin: 18px 0 0; }

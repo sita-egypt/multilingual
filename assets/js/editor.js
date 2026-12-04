@@ -273,6 +273,22 @@
 		return s.s && +s.s[ code ] === 1 ? [ 'is-machine', i18n.machine ] : [ 'is-done', i18n.translated ];
 	}
 
+	// WordPress locale (es_ES, pt_BR, zh_TW) to a Google Translate language code.
+	function googleCode( code ) {
+		var parts = String( code ).split( '_' );
+		if ( parts[ 0 ] === 'zh' ) {
+			return parts[ 1 ] === 'TW' || parts[ 1 ] === 'HK' ? 'zh-TW' : 'zh-CN';
+		}
+		return parts[ 0 ];
+	}
+
+	function googleUrl( text, lang ) {
+		return 'https://translate.google.com/?op=translate' +
+			'&sl=' + encodeURIComponent( googleCode( cfg.default ) ) +
+			'&tl=' + encodeURIComponent( googleCode( lang ) ) +
+			'&text=' + encodeURIComponent( text );
+	}
+
 	function renderForm() {
 		var s = state.current;
 		$( 'mlg-form' ).hidden = ! s;
@@ -321,6 +337,14 @@
 				actions.appendChild( mt );
 				actions.appendChild( document.createTextNode( ' · ' ) );
 			}
+			actions.appendChild( el( 'a', {
+				class: 'mlg-link-btn',
+				href: googleUrl( s.o, l.code ),
+				target: '_blank',
+				rel: 'noopener noreferrer',
+				title: i18n.googleTitle
+			}, i18n.google ) );
+			actions.appendChild( document.createTextNode( ' · ' ) );
 			var discard = el( 'button', { type: 'button', class: 'mlg-link-btn', disabled: 'disabled' }, 'Discard changes' );
 			discard.addEventListener( 'click', function () {
 				ta.value = saved;
