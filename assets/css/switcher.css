@@ -1,0 +1,37 @@
+/* MultiLingual – language switcher */
+.mlg-ls { font-size: 14px; line-height: 1.4; }
+.mlg-ls ul { list-style: none; margin: 0; padding: 0; }
+.mlg-ls a { text-decoration: none; }
+
+/* Dropdown */
+.mlg-ls-dropdown { position: relative; display: inline-block; }
+.mlg-ls-dropdown > summary {
+	list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+	padding: 8px 14px; border: 1px solid rgba(0,0,0,.15); border-radius: 6px; background: #fff; color: #222;
+	user-select: none;
+}
+.mlg-ls-dropdown > summary::-webkit-details-marker { display: none; }
+.mlg-ls-dropdown > summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -3px 0 0 4px; }
+.mlg-ls-dropdown[open] > summary::after { transform: rotate(-135deg); margin-top: 3px; }
+.mlg-ls-dropdown > ul {
+	position: absolute; inset-inline-start: 0; top: calc(100% + 4px); min-width: 100%; z-index: 99999;
+	background: #fff; border: 1px solid rgba(0,0,0,.12); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.12); padding: 4px 0;
+}
+.mlg-ls-dropdown > ul a { display: block; padding: 8px 14px; color: #222; white-space: nowrap; }
+.mlg-ls-dropdown > ul a:hover, .mlg-ls-dropdown > ul a:focus { background: #f2f4f7; }
+.mlg-globe { width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: 50%; position: relative; display: inline-block; }
+.mlg-globe::before { content: ""; position: absolute; inset: 0 3px; border: 1.5px solid currentColor; border-top: 0; border-bottom: 0; border-radius: 50%; }
+
+/* List */
+.mlg-ls-list { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.mlg-ls-list .mlg-current a { font-weight: 700; }
+
+/* Floating switcher */
+.mlg-floater { position: fixed; z-index: 99998; }
+.mlg-floater > summary { box-shadow: 0 4px 16px rgba(0,0,0,.15); }
+.mlg-pos-bottom-right { bottom: 20px; right: 20px; }
+.mlg-pos-bottom-left { bottom: 20px; left: 20px; }
+.mlg-pos-top-right { top: 80px; right: 20px; }
+.mlg-pos-top-left { top: 80px; left: 20px; }
+.mlg-pos-bottom-right > ul, .mlg-pos-bottom-left > ul { top: auto; bottom: calc(100% + 4px); }
+.mlg-pos-bottom-right > ul, .mlg-pos-top-right > ul { left: auto; right: 0; inset-inline-start: auto; }
