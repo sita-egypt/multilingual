@@ -6,10 +6,16 @@
 ( function () {
 	'use strict';
 
-	var dataEl = document.getElementById( 'mlg-preview-data' );
+	// The server adds this <script> just before </body>. Page content cannot create a <script>,
+	// but it can put an element with the same id earlier in the page, so never look it up by id alone.
+	var found = document.querySelectorAll( 'script#mlg-preview-data[type="application/json"]' );
+	var dataEl = found.length ? found[ found.length - 1 ] : null;
 	if ( ! dataEl || window.parent === window ) {
 		return;
 	}
+	// Attributes the editor may change: the translatable ones (see MLG_Translator::ATTRS).
+	var EDITABLE_ATTRS = [ 'alt', 'title', 'placeholder', 'aria-label', 'value' ];
+	var HASH = /^[0-9a-f]{32}$/;
 	var data = JSON.parse( dataEl.textContent );
 	var origin = window.location.origin;
 	var params = new URLSearchParams( window.location.search );
@@ -236,6 +242,9 @@
 			return;
 		}
 		var msg = e.data;
+		if ( typeof msg.h !== 'string' || ! HASH.test( msg.h ) ) {
+			return;
+		}
 		if ( msg.type === 'mlg-highlight' ) {
 			document.querySelectorAll( '.mlg-selected' ).forEach( function ( el ) {
 				el.classList.remove( 'mlg-selected' );
@@ -252,7 +261,9 @@
 			var text = msg.text || originals[ msg.h ] || '';
 			eachTarget( msg.h, function ( el, attr ) {
 				if ( attr ) {
-					el.setAttribute( attr, text );
+					if ( EDITABLE_ATTRS.indexOf( attr.toLowerCase() ) !== -1 ) {
+						el.setAttribute( attr, text );
+					}
 				} else if ( blockTags[ msg.h ] ) {
 					el.innerHTML = blockHtml( text, blockTags[ msg.h ] );
 				} else {

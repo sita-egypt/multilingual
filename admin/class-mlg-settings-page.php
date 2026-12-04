@@ -331,7 +331,7 @@ class MLG_Settings_Page {
 
 		<h2><?php esc_html_e( 'Miscellaneous options', 'multilingual' ); ?></h2>
 		<table class="form-table" role="presentation">
-			<?php $this->yes_no( 'collect_strings', $s['collect_strings'], __( 'Collect strings automatically', 'multilingual' ), __( 'Add new texts to the strings list when visitors view a translated page. The visual editor always collects.', 'multilingual' ) ); ?>
+			<?php $this->yes_no( 'collect_strings', $s['collect_strings'], __( 'Collect strings automatically', 'multilingual' ), __( 'Add new texts to the strings list when a translated page is viewed. For visitors this only happens on plain page addresses (no ?query, no search or 404 page), so their own input is never added. The visual editor always collects.', 'multilingual' ) ); ?>
 			<?php $this->yes_no( 'dynamic_strings', $s['dynamic_strings'], __( 'Translate text added by JavaScript', 'multilingual' ), __( 'Also translate text that scripts add after the page has loaded (sliders, popups, AJAX content). New texts are added to the strings list only while an administrator browses the site.', 'multilingual' ) ); ?>
 			<?php $this->yes_no( 'translate_numbers', $s['translate_numbers'], __( 'Translate numbers and numerals', 'multilingual' ), __( 'Enable translation of texts that contain only numbers (e.g. phone numbers).', 'multilingual' ) ); ?>
 			<tr><th scope="row"><label for="mlg-xdefault_lang"><?php esc_html_e( 'Enable the hreflang x-default tag for language', 'multilingual' ); ?></label></th>

@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       MultiLingual
  * Description:       Translate your whole WordPress site (any theme or page builder) into multiple languages. Language URLs (/ar/, /fr/ ...), a translation editor, a language switcher, hreflang tags, RTL support and optional machine translation (Google / DeepL).
- * Version:           1.0.0
+ * Version:           1.5.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            MultiLingual
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'MLG_VERSION', '1.0.0' );
+define( 'MLG_VERSION', '1.5.0' );
 define( 'MLG_DB_VERSION', '2' );
 define( 'MLG_FILE', __FILE__ );
 define( 'MLG_DIR', plugin_dir_path( __FILE__ ) );

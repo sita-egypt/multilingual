@@ -45,13 +45,18 @@ class MLG_Machine {
 			foreach ( $chunk as $text ) {
 				$payload[] = MLG_Blocks::is_key( $text ) ? MLG_Blocks::to_machine( $text, array( __CLASS__, 'protect' ) ) : self::protect( $text );
 			}
-			$result  = 'deepl' === MLG_Settings::get( 'mt_provider' )
+			// Reserve the characters first, so parallel requests can never pass the daily limit together.
+			$chars = self::count_chars( $chunk );
+			if ( ! self::reserve( $chars ) ) {
+				return $out ? $out : new WP_Error( 'mlg_mt_limit', __( 'The daily machine translation character limit has been reached.', 'multilingual' ) );
+			}
+			$result = 'deepl' === MLG_Settings::get( 'mt_provider' )
 				? self::deepl( $payload, $source['mt'], $dest['mt'] )
 				: self::google( $payload, $source['mt'], $dest['mt'] );
 			if ( is_wp_error( $result ) ) {
+				self::reserve( -$chars ); // Nothing was translated: give the characters back.
 				return $out ? $out : $result;
 			}
-			self::record_usage( $chunk );
 			foreach ( $chunk as $i => $original ) {
 				if ( ! isset( $result[ $i ] ) || '' === $result[ $i ] ) {
 					continue;
@@ -110,11 +115,20 @@ class MLG_Machine {
 	}
 
 	/**
+	 * Today's usage counter: one option per day (UTC), e.g. mlg_mt_chars_20261205.
+	 * It is read and changed with single SQL statements, never through the options cache,
+	 * so concurrent requests cannot overwrite each other's counts.
+	 */
+	private static function usage_key() {
+		return 'mlg_mt_chars_' . gmdate( 'Ymd' );
+	}
+
+	/**
 	 * Characters machine-translated today.
 	 */
 	public static function usage_today() {
-		$usage = get_option( 'mlg_mt_usage', array() );
-		return ( is_array( $usage ) && isset( $usage['date'] ) && gmdate( 'Y-m-d' ) === $usage['date'] ) ? (int) $usage['chars'] : 0;
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::usage_key() ) );
 	}
 
 	public static function limit_reached() {
@@ -122,12 +136,45 @@ class MLG_Machine {
 		return $limit > 0 && self::usage_today() >= $limit;
 	}
 
-	private static function record_usage( array $texts ) {
+	private static function count_chars( array $texts ) {
 		$chars = 0;
 		foreach ( $texts as $t ) {
 			$chars += function_exists( 'mb_strlen' ) ? mb_strlen( $t ) : strlen( $t );
 		}
-		update_option( 'mlg_mt_usage', array( 'date' => gmdate( 'Y-m-d' ), 'chars' => self::usage_today() + $chars ), false );
+		return $chars;
+	}
+
+	/**
+	 * Atomically add characters to today's usage if the daily limit allows it.
+	 * A negative number gives characters back.
+	 *
+	 * @param int $chars Characters.
+	 * @return bool Whether they were reserved.
+	 */
+	private static function reserve( $chars ) {
+		global $wpdb;
+		$chars = (int) $chars;
+		$key   = self::usage_key();
+		// Create today's counter (and drop older days) the first time it is needed.
+		if ( $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, '0', 'no')", $key ) ) ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name <> %s", $wpdb->esc_like( 'mlg_mt_chars_' ) . '%', $key ) );
+			delete_option( 'mlg_mt_usage' ); // Counter of version 1.0.0.
+		}
+		if ( $chars <= 0 ) {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = GREATEST( 0, CAST( option_value AS SIGNED ) + %d ) WHERE option_name = %s", $chars, $key ) );
+			return true;
+		}
+		$limit = max( 0, (int) MLG_Settings::get( 'mt_char_limit', 0 ) );
+		return (bool) $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$wpdb->options} SET option_value = CAST( option_value AS SIGNED ) + %d WHERE option_name = %s AND ( %d = 0 OR CAST( option_value AS SIGNED ) + %d <= %d )",
+				$chars,
+				$key,
+				$limit,
+				$chars,
+				$limit
+			)
+		);
 	}
 
 	/**
@@ -237,14 +284,24 @@ class MLG_Machine {
 
 	/**
 	 * Translate and store strings. Returns original => translation for those that succeeded.
+	 *
+	 * Only strings already in the strings list are translated: this never adds strings,
+	 * so it cannot be used to fill the list (or spend the engine budget) with arbitrary text.
 	 */
 	public static function translate_and_store( array $originals, $lang ) {
+		$originals = array_keys( MLG_DB::known( $originals ) );
+		if ( ! $originals ) {
+			return array();
+		}
 		$result = self::translate( $originals, $lang );
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
 		foreach ( $result as $original => $translated ) {
-			MLG_DB::save_translation_for_original( $original, $lang, $translated, MLG_DB::STATUS_MACHINE );
+			$id = MLG_DB::string_id( $original, false );
+			if ( $id ) {
+				MLG_DB::save_translation( $id, $lang, $translated, MLG_DB::STATUS_MACHINE );
+			}
 		}
 		return $result;
 	}

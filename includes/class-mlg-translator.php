@@ -59,6 +59,25 @@ class MLG_Translator {
 		return (bool) apply_filters( 'mlg_should_translate', true, $this->router->current );
 	}
 
+	/**
+	 * Whether this page view may add strings to the list or start automatic machine translation.
+	 *
+	 * Visitor input must never get in: search and 404 pages echo it, and so can any URL with a
+	 * query string or a POST (e.g. a held comment shown with ?unapproved=…&moderation-hash=…).
+	 * Administrators and the editor preview are trusted.
+	 */
+	public function may_learn() {
+		if ( is_search() || is_404() ) {
+			return false;
+		}
+		if ( MLG_Editor::is_preview() || current_user_can( MLG_Editor::CAP ) ) {
+			return true;
+		}
+		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : 'GET';
+		$query  = isset( $_SERVER['QUERY_STRING'] ) ? (string) $_SERVER['QUERY_STRING'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- only compared with ''.
+		return ( 'GET' === $method || 'HEAD' === $method ) && '' === $query;
+	}
+
 	public function start_buffer() {
 		if ( $this->should_translate() ) {
 			ob_start( array( $this, 'process_buffer' ) );
@@ -125,6 +144,15 @@ class MLG_Translator {
 		$no_markup  = null; // Inside <title> / <option>.
 		$count      = count( $tokens );
 		$links      = $is_page && ! $is_default && MLG_Settings::get( 'force_custom_links' );
+
+		// Editor preview: only the markers added below may exist, never copies in the page's own markup.
+		if ( $preview ) {
+			for ( $i = 1; $i < $count; $i += 2 ) {
+				if ( false !== stripos( $tokens[ $i ], 'data-mlg-' ) && preg_match( '~^<[a-zA-Z]~', $tokens[ $i ] ) ) {
+					$tokens[ $i ] = $this->strip_markers( $tokens[ $i ] );
+				}
+			}
+		}
 
 		// Translation blocks: elements whose content can be translated as one string.
 		$candidates = array(); // start index => [ end index, key, tags ].
@@ -281,8 +309,9 @@ class MLG_Translator {
 		}
 
 		// One lookup for the whole page.
-		// Search and 404 pages echo visitor input, so they never add strings (the editor always collects).
-		$collect = $is_page && ! is_search() && ! is_404() && ( $preview || MLG_Settings::get( 'collect_strings' ) );
+		// Only page views that cannot carry visitor input add strings (see may_learn(); the editor always collects).
+		$learn   = $is_page && $this->may_learn();
+		$collect = $learn && ( $preview || MLG_Settings::get( 'collect_strings' ) );
 		$path    = $is_page ? $this->router->neutral_path() : '';
 		$keys    = array_keys( $originals );
 
@@ -302,8 +331,11 @@ class MLG_Translator {
 			$untranslated = $result['untranslated'];
 		}
 
-		if ( $is_page && ! $is_default && $untranslated && MLG_Machine::auto_allowed() ) {
-			$candidates = array_slice( array_values( array_diff( $untranslated, array_keys( $no_mt ) ) ), 0, self::MT_PER_REQUEST );
+		// Automatic machine translation: same rule as collecting, and only for texts already in the strings list,
+		// so a visitor can never have their own text translated (and paid for).
+		if ( $learn && ! $is_default && $untranslated && MLG_Machine::auto_allowed() ) {
+			$candidates = array_values( array_diff( $untranslated, array_keys( $no_mt ) ) );
+			$candidates = array_slice( array_values( array_intersect( $candidates, array_keys( MLG_DB::known( $candidates ) ) ) ), 0, self::MT_PER_REQUEST );
 			$machine    = $candidates ? MLG_Machine::translate_and_store( $candidates, $lang ) : array();
 			if ( is_array( $machine ) ) {
 				$translations = array_merge( $translations, $machine );
@@ -523,19 +555,86 @@ class MLG_Translator {
 	}
 
 	/**
+	 * Attributes of a start tag with their position, read the way a browser reads them:
+	 * an attribute starts after whitespace or "/", and a quoted value is one piece.
+	 *
+	 * Only the first attribute of a name counts (browsers ignore repeats).
+	 *
+	 * @return array lower-cased name => [ 'name' => as written, 'value' => decoded value,
+	 *               'start' => offset of the attribute name, 'end' => offset after the attribute,
+	 *               'vstart' => offset of the raw value (with quotes) or null, 'vlen' => its length, 'quoted' => bool ].
+	 */
+	private function attribute_spans( $tag ) {
+		$spans = array();
+		foreach ( $this->attribute_list( $tag ) as $span ) {
+			$key = strtolower( $span['name'] );
+			if ( ! isset( $spans[ $key ] ) ) {
+				$spans[ $key ] = $span;
+			}
+		}
+		return $spans;
+	}
+
+	/**
+	 * Every attribute of a start tag in order, repeats included (see attribute_spans()).
+	 *
+	 * @return array[]
+	 */
+	private function attribute_list( $tag ) {
+		$spans = array();
+		$len   = strlen( $tag );
+		$ws    = " \t\n\r\f";
+		// Skip "<" and the tag name.
+		$i = 1 + strcspn( $tag, $ws . '/>', 1 );
+		while ( $i < $len ) {
+			// Before an attribute name: whitespace and "/" are skipped.
+			$i += strspn( $tag, $ws . '/', $i );
+			if ( $i >= $len || '>' === $tag[ $i ] ) {
+				break;
+			}
+			// Attribute name (its first character may be "=").
+			$start = $i;
+			$i    += 1 + strcspn( $tag, $ws . '/>=', $i + 1 );
+			$name  = substr( $tag, $start, $i - $start );
+			$end   = $i;
+			$vstart = null;
+			$raw    = '';
+			$j      = $i + strspn( $tag, $ws, $i );
+			if ( $j < $len && '=' === $tag[ $j ] ) {
+				$j += 1 + strspn( $tag, $ws, $j + 1 );
+				if ( $j < $len && ( '"' === $tag[ $j ] || "'" === $tag[ $j ] ) ) {
+					$close = strpos( $tag, $tag[ $j ], $j + 1 );
+					$close = false === $close ? $len - 1 : $close;
+					$vstart = $j;
+					$raw    = substr( $tag, $j, $close - $j + 1 );
+				} elseif ( $j < $len && '>' !== $tag[ $j ] ) {
+					$vstart = $j;
+					$raw    = substr( $tag, $j, strcspn( $tag, $ws . '>', $j ) );
+				}
+				$i   = null === $vstart ? $j : $vstart + strlen( $raw );
+				$end = $i;
+			}
+			$quoted  = null !== $vstart && ( '"' === $raw[0] || "'" === $raw[0] );
+			$spans[] = array(
+				'name'   => $name,
+				'value'  => html_entity_decode( $quoted ? substr( $raw, 1, -1 ) : $raw, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+				'start'  => $start,
+				'end'    => $end,
+				'vstart' => $vstart,
+				'vlen'   => strlen( $raw ),
+				'quoted' => $quoted,
+			);
+		}
+		return $spans;
+	}
+
+	/**
 	 * Attributes of a start tag: lower-cased name => decoded value.
 	 */
 	private function parse_attributes( $tag ) {
 		$attrs = array();
-		if ( preg_match_all( '~\s([a-zA-Z_:@][-a-zA-Z0-9_:.@]*)(?:\s*=\s*("([^"]*)"|\'([^\']*)\'|([^\s"\'>=`]+)))?~', $tag, $matches, PREG_SET_ORDER ) ) {
-			foreach ( $matches as $m ) {
-				$name = strtolower( $m[1] );
-				if ( isset( $attrs[ $name ] ) ) {
-					continue;
-				}
-				$value          = isset( $m[5] ) && '' !== $m[5] ? $m[5] : ( isset( $m[4] ) && '' !== $m[4] ? $m[4] : ( isset( $m[3] ) ? $m[3] : '' ) );
-				$attrs[ $name ] = html_entity_decode( $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-			}
+		foreach ( $this->attribute_spans( $tag ) as $name => $span ) {
+			$attrs[ $name ] = $span['value'];
 		}
 		return $attrs;
 	}
@@ -566,15 +665,37 @@ class MLG_Translator {
 	 * Replace the value of one attribute inside a tag.
 	 */
 	private function replace_attribute( $tag, $attr, $value ) {
-		$escaped = htmlspecialchars( $value, ENT_QUOTES, 'UTF-8', false );
-		return preg_replace_callback(
-			'~(\s' . preg_quote( $attr, '~' ) . '\s*=\s*)("[^"]*"|\'[^\']*\'|[^\s"\'>=`]+)~i',
-			function ( $m ) use ( $escaped ) {
-				return $m[1] . '"' . $escaped . '"';
-			},
-			$tag,
-			1
+		$spans = $this->attribute_spans( $tag );
+		$key   = strtolower( $attr );
+		if ( ! isset( $spans[ $key ] ) || null === $spans[ $key ]['vstart'] ) {
+			return $tag;
+		}
+		// Replace exactly the value the attribute was read from, never text inside another attribute.
+		$span = $spans[ $key ];
+		return substr_replace( $tag, '"' . htmlspecialchars( $value, ENT_QUOTES, 'UTF-8', false ) . '"', $span['vstart'], $span['vlen'] );
+	}
+
+	/**
+	 * Remove the editor's own marker attributes from page markup (preview only),
+	 * so content cannot pose as a string marker the preview script acts on.
+	 */
+	private function strip_markers( $tag ) {
+		$spans = array();
+		foreach ( $this->attribute_list( $tag ) as $span ) {
+			if ( in_array( strtolower( $span['name'] ), array( 'data-mlg-attr', 'data-mlg-h', 'data-mlg-block' ), true ) ) {
+				$spans[] = $span; // Every copy: removing only the first would promote a repeat.
+			}
+		}
+		usort(
+			$spans,
+			function ( $a, $b ) {
+				return $b['start'] - $a['start'];
+			}
 		);
+		foreach ( $spans as $span ) {
+			$tag = substr_replace( $tag, '', $span['start'], $span['end'] - $span['start'] );
+		}
+		return $tag;
 	}
 
 	/**
@@ -585,27 +706,28 @@ class MLG_Translator {
 		if ( 0 === stripos( $tag, '<meta' ) ) {
 			return $this->replace_attribute( $tag, 'content', $lang );
 		}
-		$router = $this->router;
-		return preg_replace_callback(
-			'~(\s(?:href|action)\s*=\s*)("([^"]*)"|\'([^\']*)\')~i',
-			function ( $m ) use ( $router, $lang ) {
-				$raw = isset( $m[4] ) && '' !== $m[4] ? $m[4] : $m[3];
-				$url = html_entity_decode( $raw, ENT_QUOTES, 'UTF-8' );
-				if ( '' === $url || '#' === $url[0] ) {
-					return $m[0];
-				}
-				$path = $router->relative_path( $url );
-				if ( $router->is_system_path( ltrim( $path, '/' ) ) ) {
-					return $m[0];
-				}
-				$new = $router->convert_url( $url, $lang );
-				if ( $new === $url ) {
-					return $m[0];
-				}
-				return $m[1] . '"' . esc_attr( $new ) . '"';
-			},
-			$tag,
-			1
-		);
+		// The first quoted href / action of the tag, read by position (see attribute_spans()).
+		$link = null;
+		foreach ( $this->attribute_spans( $tag ) as $name => $span ) {
+			if ( ( 'href' === $name || 'action' === $name ) && $span['quoted'] && ( null === $link || $span['start'] < $link['start'] ) ) {
+				$link = $span;
+			}
+		}
+		if ( null === $link ) {
+			return $tag;
+		}
+		$url = $link['value'];
+		if ( '' === $url || '#' === $url[0] ) {
+			return $tag;
+		}
+		$path = $this->router->relative_path( $url );
+		if ( $this->router->is_system_path( ltrim( $path, '/' ) ) ) {
+			return $tag;
+		}
+		$new = $this->router->convert_url( $url, $lang );
+		if ( $new === $url ) {
+			return $tag;
+		}
+		return substr_replace( $tag, '"' . esc_attr( $new ) . '"', $link['vstart'], $link['vlen'] );
 	}
 }

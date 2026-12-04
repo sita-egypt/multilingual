@@ -94,6 +94,17 @@
 		return u.toString();
 	}
 
+	// A page URL from the preview frame, or null unless it is an http(s) URL on this site.
+	function siteUrl( url ) {
+		var u;
+		try {
+			u = new URL( String( url ), window.location.href );
+		} catch ( err ) {
+			return null;
+		}
+		return ( u.protocol === 'http:' || u.protocol === 'https:' ) && u.origin === origin ? u.toString() : null;
+	}
+
 	function loadFrame( url ) {
 		$( 'mlg-loading' ).classList.add( 'is-visible' );
 		frame.src = url;
@@ -664,9 +675,20 @@
 		var msg = e.data;
 		if ( msg.type === 'mlg-loaded' ) {
 			$( 'mlg-loading' ).classList.remove( 'is-visible' );
-			var d = msg.data;
+			var d = msg.data || {};
+			var pageUrl = siteUrl( d.url );
+			if ( ! pageUrl ) {
+				return; // Not a page of this site: ignore the whole message.
+			}
+			d.url = pageUrl;
 			state.viewLang = d.lang;
-			state.urls = d.urls || {};
+			state.urls = {};
+			Object.keys( d.urls || {} ).forEach( function ( code ) {
+				var u = siteUrl( d.urls[ code ] );
+				if ( u ) {
+					state.urls[ code ] = u;
+				}
+			} );
 			state.pageUrl = d.url;
 			state.pageStrings = d.strings || [];
 			state.pageStrings.forEach( function ( s ) {

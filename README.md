@@ -8,7 +8,7 @@ A WordPress plugin that translates a whole site (any theme or page builder, incl
 
 **Requirements:** WordPress 5.8 or later, PHP 7.4 or later, and pretty permalinks (*Settings → Permalinks* set to anything except "Plain").
 
-1. Download **`multilingual-1.0.0.zip`** from the [latest release](https://github.com/sita-egypt/multilingual/releases/latest). Download the zip attached to the release, not GitHub's "Source code" archive, so the folder inside is named `multilingual`.
+1. Download **`multilingual-1.5.0.zip`** from the [latest release](https://github.com/sita-egypt/multilingual/releases/latest). Download the zip attached to the release, not GitHub's "Source code" archive, so the folder inside is named `multilingual`.
 2. In the site's dashboard, go to **Plugins → Add New Plugin → Upload Plugin**, choose the zip, then click **Install Now** and **Activate**.
 3. If another translation plugin (TranslatePress, WPML, Polylang, Weglot …) is active, deactivate it. Two translation plugins on one site fight over the URLs and the page output.
 4. Go to **MultiLingual → Settings → General**. Check the default language (the language your content is written in), add your other languages, and click **Save**.
@@ -38,7 +38,7 @@ A WordPress plugin that translates a whole site (any theme or page builder, incl
 |---|---|
 | **Language URLs** | Every extra language gets a prefix: `/ar/`, `/fr/about-us/`. The default language keeps clean URLs. The language is read from the URL before WordPress parses the request, and `home_url()` is filtered so permalinks, menus and canonical URLs stay in the current language. `/en/...` (the default language's slug) redirects to the clean URL. |
 | **Page translation** | The final HTML of each front-end page is captured and split into tags and text. Only text, a few attributes (`alt`, `title`, `placeholder`, `aria-label`, button values) and SEO meta (`description`, `og:*`, `twitter:*`) are replaced. All other markup is left byte for byte as it was. Hard-coded internal links in content get the language prefix. |
-| **String collection** | When a translated page is viewed, any new text is added to the translation list. Each page's texts are looked up in one query. |
+| **String collection** | When a translated page is viewed, any new text is added to the translation list. Each page's texts are looked up in one query. For visitors this only happens on plain page addresses: never on search or 404 pages, URLs with a query string, or POST requests, so visitor input (a search term, a held comment) never reaches the list. Administrators and the visual editor always collect. |
 | **Editor** | *MultiLingual → Translations* lets you filter by language, status, search text or page, edit translations inline, delete strings, machine-translate the selected ones, and import or export CSV. The **Translate Page** item in the admin bar opens the editor filtered to the page you are viewing. |
 | **SEO** | `hreflang` alternates plus `x-default`, the `<html lang>` attribute, and `og:locale`. |
 | **RTL** | Each language has a right-to-left flag. It sets `dir="rtl"`, makes `is_rtl()` true (so the theme loads its RTL styles), and adds the body classes `mlg-rtl` and `mlg-lang-xx`. |
@@ -46,7 +46,7 @@ A WordPress plugin that translates a whole site (any theme or page builder, incl
 | **Switchers** | A floating switcher, a menu item in any theme menu location, the shortcodes `[multilingual]` / `[multilingual style="list"]`, and `mlg_language_switcher()`. |
 | **Menu items** | *Appearance → Menus* has a **Language Switcher (MultiLingual)** box with *Opposite Language*, *Current Language* and one item per language. Put the languages under *Current Language* for a dropdown; the current language is not repeated in it. |
 | **Text added by JavaScript** | Text that scripts add after the page loads (sliders, popups, AJAX content, placeholders, titles, alt text) is translated in the browser. Visitors only read translations; new texts are added to the list only while an administrator browses the site. |
-| **Machine translation** | Optional, through Google Cloud Translation v2 or DeepL (free and pro keys). It can be run on demand from the editor, or automatically on page view (at most 60 strings per request). Machine translations are flagged and never overwrite your own edits. |
+| **Machine translation** | Optional, through Google Cloud Translation v2 or DeepL (free and pro keys). It can be run on demand from the editor, or automatically on page view (at most 60 strings per request, only for strings already in the list, under the same rules as string collection). The daily character limit is reserved before each request, so parallel page views cannot go over it. Machine translations are flagged and never overwrite your own edits. |
 
 ## Visual translation editor
 
@@ -115,8 +115,16 @@ Clone into `wp-content/plugins/multilingual`, or link it there:
 New-Item -ItemType Junction -Path <site>\wp-content\plugins\multilingual -Target <this repo>
 ```
 
+**Never use Delete on the Plugins screen while the plugin is linked.** WordPress follows the junction and deletes the files of this repository, `.git` included. To remove a linked copy, deactivate the plugin, then delete only the link:
+
+```powershell
+cmd /c rmdir <site>\wp-content\plugins\multilingual
+```
+
+To test uninstalling, install a release zip or a copy of the folder instead of the junction.
+
 To build a release zip (the `docs` folder and git files are left out, see `.gitattributes`):
 
 ```powershell
-git archive --format=zip --prefix=multilingual/ -o multilingual-1.0.0.zip v1.0.0
+git archive --format=zip --prefix=multilingual/ -o multilingual-1.5.0.zip v1.5.0
 ```

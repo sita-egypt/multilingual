@@ -243,6 +243,27 @@ class MLG_DB {
 	}
 
 	/**
+	 * Which of the given originals are in the strings list.
+	 *
+	 * @return array original => true
+	 */
+	public static function known( array $originals ) {
+		global $wpdb;
+		$by_hash = array();
+		foreach ( $originals as $o ) {
+			$by_hash[ self::hash( $o ) ] = $o;
+		}
+		$out = array();
+		foreach ( array_chunk( array_keys( $by_hash ), 300 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SELECT hash FROM ' . self::strings_table() . " WHERE hash IN ({$ph})", $chunk ) ) as $h ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
+				$out[ $by_hash[ $h ] ] = true;
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * Which of the given hashes are merged translation blocks.
 	 *
 	 * @return array hash => true
