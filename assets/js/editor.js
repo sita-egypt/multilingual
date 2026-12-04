@@ -25,6 +25,8 @@
 		undo: [],
 		redo: [],
 		search: { paged: 1, total: 0 },
+		memory: {}, // hash => lang => [ suggestions ].
+		pendingSelect: null, // hash to select after the preview reloads.
 	};
 
 	/* ------------------------------------------------------------------ */
@@ -102,7 +104,7 @@
 	}
 
 	function groupOf( type ) {
-		if ( type === 'text' || type === 'option' ) {
+		if ( type === 'text' || type === 'option' || type === 'block' ) {
 			return 'text';
 		}
 		if ( type === 'meta' || type === 'title' ) {
@@ -150,7 +152,8 @@
 			if ( ! groups[ g ] ) {
 				groups[ g ] = el( 'optgroup', { label: i18n.groups[ g ] } );
 			}
-			var label = s.o.length > 80 ? s.o.slice( 0, 80 ) + '…' : s.o;
+			var plain = s.type === 'block' ? '¶ ' + s.o.replace( /\{\/?\d+\/?\}/g, '' ) : s.o;
+			var label = plain.length > 80 ? plain.slice( 0, 80 ) + '…' : plain;
 			var done = targetLangs.every( function ( l ) {
 				return s.t && s.t[ l.code ];
 			} );
@@ -171,6 +174,53 @@
 			} );
 		} ).length;
 		$( 'mlg-count' ).textContent = translated + ' / ' + state.pageStrings.length + ' ' + i18n.translated.toLowerCase() + ( filter ? ' · ' + shown + ' shown' : '' );
+		renderProgress();
+	}
+
+	/* Page progress: share of this page's strings translated into each language. */
+	function percent( code ) {
+		if ( ! state.pageStrings.length ) {
+			return 100;
+		}
+		var done = state.pageStrings.filter( function ( s ) {
+			return s.t && s.t[ code ];
+		} ).length;
+		return Math.floor( ( done / state.pageStrings.length ) * 100 );
+	}
+
+	function bar( pct ) {
+		var b = el( 'span', { class: 'mlg-bar' } );
+		var f = el( 'span', { class: 'mlg-bar-fill' } );
+		f.style.width = pct + '%';
+		b.appendChild( f );
+		return b;
+	}
+
+	function renderProgress() {
+		var box = $( 'mlg-progress' );
+		box.innerHTML = '';
+		box.hidden = ! targetLangs.length || ! state.viewLang;
+		if ( box.hidden ) {
+			return;
+		}
+		var view = targetLangs.filter( function ( l ) {
+			return l.code === state.viewLang;
+		} );
+		if ( view.length ) {
+			var pct = percent( view[ 0 ].code );
+			box.appendChild( el( 'div', {}, i18n.progress.replace( '%1$s', pct ).replace( '%%', '%' ).replace( '%2$s', view[ 0 ].english ) ) );
+			box.appendChild( bar( pct ) );
+			return;
+		}
+		box.appendChild( el( 'div', {}, i18n.progressAll ) );
+		targetLangs.forEach( function ( l ) {
+			var pct = percent( l.code );
+			var row = el( 'div', { class: 'mlg-progress-row' } );
+			row.appendChild( el( 'span', { class: 'mlg-progress-lang' }, l.english ) );
+			row.appendChild( bar( pct ) );
+			row.appendChild( el( 'span', { class: 'mlg-progress-pct' }, pct + '%' ) );
+			box.appendChild( row );
+		} );
 	}
 
 	$( 'mlg-string-filter' ).addEventListener( 'input', renderStringSelect );
@@ -233,6 +283,8 @@
 		$( 'mlg-original' ).value = s.o;
 		$( 'mlg-original' ).rows = Math.min( 8, Math.max( 2, Math.ceil( s.o.length / 45 ) ) );
 		$( 'mlg-type' ).textContent = typeLabel( s.type );
+		$( 'mlg-block-hint' ).hidden = s.type !== 'block';
+		$( 'mlg-block-hint' ).textContent = i18n.blockHint;
 
 		var wrap = $( 'mlg-targets' );
 		wrap.innerHTML = '';
@@ -291,12 +343,56 @@
 			wrap.appendChild( head );
 			wrap.appendChild( ta );
 			wrap.appendChild( meta );
+			wrap.appendChild( el( 'div', { class: 'mlg-memory', 'data-lang': l.code, hidden: 'hidden' } ) );
 		} );
+		loadMemory( s );
 		updateSaveButton();
 		var firstTa = wrap.querySelector( 'textarea[data-lang="' + state.viewLang + '"]' ) || wrap.querySelector( 'textarea' );
 		if ( firstTa ) {
 			firstTa.focus();
 		}
+	}
+
+	/* Translation memory: translations of similar strings, fetched once per string. */
+	function loadMemory( s ) {
+		if ( state.memory[ s.h ] ) {
+			renderMemory( s );
+			return;
+		}
+		post( 'mlg_editor_suggest', { original: s.o } ).then( function ( d ) {
+			state.memory[ s.h ] = d.suggestions || {};
+			if ( state.current && state.current.h === s.h ) {
+				renderMemory( s );
+			}
+		} ).catch( function () {} );
+	}
+
+	function renderMemory( s ) {
+		var all = state.memory[ s.h ] || {};
+		document.querySelectorAll( '#mlg-targets .mlg-memory' ).forEach( function ( box ) {
+			var code = box.getAttribute( 'data-lang' );
+			var list = all[ code ] || [];
+			box.innerHTML = '';
+			box.hidden = ! list.length;
+			if ( ! list.length ) {
+				return;
+			}
+			box.appendChild( el( 'div', { class: 'mlg-memory-title' }, i18n.memory ) );
+			list.forEach( function ( sug ) {
+				var b = el( 'button', { type: 'button', class: 'mlg-memory-item', title: i18n.useSuggestion } );
+				b.appendChild( el( 'span', { class: 'mlg-memory-t', dir: 'auto' }, sug.t ) );
+				b.appendChild( el( 'span', { class: 'mlg-memory-o' }, sug.score + '% · ' + sug.o ) );
+				b.addEventListener( 'click', function () {
+					var ta = $( 'mlg-t-' + code );
+					if ( ta ) {
+						ta.value = sug.t;
+						ta.dispatchEvent( new Event( 'input' ) );
+						ta.focus();
+					}
+				} );
+				box.appendChild( b );
+			} );
+		} );
 	}
 
 	function select( h, scroll ) {
@@ -358,6 +454,11 @@
 		return post( 'mlg_editor_save', { original: s.o, translations: values } ).then( function ( data ) {
 			applySaved( s, data );
 			status( i18n.saved );
+			// Refresh this string's line in the String Translation results.
+			var lang = $( 'mlg-search-lang' ).value;
+			document.querySelectorAll( '#mlg-results li[data-h="' + s.h + '"] .mlg-r-t' ).forEach( function ( span ) {
+				span.textContent = ( s.t && s.t[ lang ] ) || '— ' + i18n.notTranslated + ' (' + langName( lang ) + ')';
+			} );
 			renderStringSelect();
 			if ( state.current && state.current.h === s.h ) {
 				renderForm();
@@ -495,6 +596,7 @@
 				li.appendChild( el( 'span', { class: 'mlg-r-t', dir: 'auto' }, ( row.t && row.t[ lang ] ) || '— ' + i18n.notTranslated + ' (' + langName( lang ) + ')' ) );
 				li.addEventListener( 'click', function () {
 					select( row.h, true );
+					$( 'mlg-form' ).scrollIntoView( { block: 'nearest', behavior: 'smooth' } );
 				} );
 				list.appendChild( li );
 			} );
@@ -556,16 +658,59 @@
 				state.current = null;
 			}
 			renderStringSelect();
-			if ( state.current ) {
+			if ( state.pendingSelect && state.byHash[ state.pendingSelect ] ) {
+				var pending = state.pendingSelect;
+				state.pendingSelect = null;
+				state.current = null;
+				select( pending, false );
+			} else if ( state.current ) {
 				sendToFrame( { type: 'mlg-highlight', h: state.current.h, scroll: false } );
 			}
 		} else if ( msg.type === 'mlg-select' ) {
 			document.querySelector( '.mlg-tab[data-tab="page"]' ).click();
 			select( msg.h, false );
+		} else if ( msg.type === 'mlg-block' ) {
+			blockAction( msg.op, msg.o );
+		} else if ( msg.type === 'mlg-strings-added' ) {
+			( msg.strings || [] ).forEach( function ( s ) {
+				if ( ! state.byHash[ s.h ] || state.pageStrings.indexOf( state.byHash[ s.h ] ) === -1 ) {
+					state.byHash[ s.h ] = s;
+					state.pageStrings.push( s );
+				}
+			} );
+			renderStringSelect();
 		} else if ( msg.type === 'mlg-navigating' ) {
 			$( 'mlg-loading' ).classList.add( 'is-visible' );
 		}
 	} );
+
+	/* Merge an element into one block, or split it, then reload the preview. */
+	function blockAction( op, original ) {
+		if ( ! original ) {
+			return;
+		}
+		if ( op === 'split' && ! window.confirm( i18n.splitConfirm ) ) {
+			return;
+		}
+		if ( isDirty() ) {
+			if ( ! window.confirm( i18n.unsaved ) ) {
+				return;
+			}
+			revertLive();
+		}
+		status( i18n.saving );
+		post( 'mlg_editor_block', { op: op, original: original, url: state.pageUrl } ).then( function ( d ) {
+			status( '' );
+			state.pendingSelect = op === 'merge' ? d.h : null;
+			if ( op === 'split' ) {
+				state.current = null;
+				renderForm();
+			}
+			loadFrame( previewUrl( state.pageUrl, state.viewLang ) );
+		} ).catch( function ( err ) {
+			status( err.message, true );
+		} );
+	}
 
 	frame.addEventListener( 'load', function () {
 		// Pages without the preview script (e.g. non-HTML) still clear the indicator.

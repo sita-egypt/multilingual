@@ -57,6 +57,7 @@ class MLG_Settings {
 			'mt_exclude_classes'  => '',
 			// Advanced.
 			'collect_strings'     => 1,
+			'dynamic_strings'     => 1,
 			'exclude_classes'     => '',
 			'exclude_paths'       => '',
 			'translate_numbers'   => 0,
@@ -77,7 +78,7 @@ class MLG_Settings {
 			'general'    => array( 'default_language', 'languages', 'display', 'force_custom_links' ),
 			'switcher'   => array( 'floater', 'floater_position', 'floater_type', 'menu_location', 'ls_open', 'ls_opposite', 'ls_size', 'ls_bg', 'ls_bg_hover', 'ls_text', 'ls_text_hover', 'ls_border', 'ls_border_width', 'ls_radius', 'ls_custom_css' ),
 			'automatic'  => array( 'auto_translate', 'mt_provider', 'mt_key', 'mt_block_crawlers', 'mt_char_limit', 'mt_exclude_strings', 'mt_exclude_classes' ),
-			'advanced'   => array( 'collect_strings', 'exclude_classes', 'exclude_paths', 'translate_numbers', 'xdefault_lang', 'html_lang_format', 'hreflang_format', 'date_formats', 'force_slash', 'delete_on_uninstall' ),
+			'advanced'   => array( 'collect_strings', 'dynamic_strings', 'exclude_classes', 'exclude_paths', 'translate_numbers', 'xdefault_lang', 'html_lang_format', 'hreflang_format', 'date_formats', 'force_slash', 'delete_on_uninstall' ),
 		);
 		return isset( $map[ $tab ] ) ? $map[ $tab ] : array();
 	}

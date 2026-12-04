@@ -20,9 +20,14 @@
 		}
 	} );
 	var originals = {};
+	var blockTags = {}; // hash => { n: [ open tag, close tag ] } of merged blocks.
 	data.strings.forEach( function ( s ) {
 		originals[ s.h ] = s.o;
+		if ( s.tags ) {
+			blockTags[ s.h ] = s.tags;
+		}
 	} );
+	var blocks = data.blocks || {}; // hash => key of elements that can be merged.
 
 	function send( msg ) {
 		window.parent.postMessage( msg, origin );
@@ -37,6 +42,23 @@
 	document.body.appendChild( pencil );
 	var hovered = null; // element under the mouse (outlined).
 	var target = null; // element the pencil currently points at.
+
+	// Second button: merge the element into one block, or split a merged block.
+	var blockBtn = document.createElement( 'button' );
+	blockBtn.id = 'mlg-merge';
+	blockBtn.type = 'button';
+	blockBtn.setAttribute( 'data-no-translation', '' );
+	document.body.appendChild( blockBtn );
+	var blockAction = null; // { op, o }.
+
+	function blockFor( el ) {
+		if ( el.tagName === 'MLG-T' && el.hasAttribute( 'data-mlg-block' ) ) {
+			return { op: 'split', o: originals[ el.getAttribute( 'data-mlg-h' ) ] };
+		}
+		var host = el.closest( '[data-mlg-block]:not(mlg-t)' );
+		var key = host && blocks[ host.getAttribute( 'data-mlg-block' ) ];
+		return key ? { op: 'merge', o: key } : null;
+	}
 
 	function targetOf( el ) {
 		if ( ! el || ! el.closest ) {
@@ -56,14 +78,34 @@
 	function placePencil( el ) {
 		target = el;
 		var r = el.getClientRects()[ 0 ] || el.getBoundingClientRect();
-		pencil.style.top = Math.max( 4, r.top - 4 ) + 'px';
-		// Overlap the element's edge so the mouse can reach the pencil without leaving it.
-		pencil.style.left = Math.max( 4, r.left - 30 ) + 'px';
-		pencil.style.display = 'block';
+		var top = Math.max( 4, r.top - 4 );
+		// Just outside the text so it never covers it (the target is remembered, so the gap is safe).
+		var left = Math.max( 4, r.left - 38 );
+		position( pencil, left, top );
+		blockAction = blockFor( el );
+		if ( blockAction ) {
+			blockBtn.className = 'is-' + blockAction.op;
+			blockBtn.title = blockAction.op === 'merge' ? data.i18n.merge : data.i18n.split;
+			position( blockBtn, Math.max( 4, left - 38 ), top );
+		} else {
+			blockBtn.style.display = 'none';
+		}
+	}
+
+	function position( btn, left, top ) {
+		btn.style.display = 'block';
+		btn.style.top = top + 'px';
+		btn.style.left = left + 'px';
+		// RTL pages put the scrollbar on the left, which shifts fixed positioning: correct by the measured offset.
+		var placed = btn.getBoundingClientRect();
+		if ( Math.abs( placed.left - left ) > 0.5 || Math.abs( placed.top - top ) > 0.5 ) {
+			btn.style.left = ( left - ( placed.left - left ) ) + 'px';
+			btn.style.top = ( top - ( placed.top - top ) ) + 'px';
+		}
 	}
 
 	document.addEventListener( 'mouseover', function ( e ) {
-		if ( e.target === pencil ) {
+		if ( e.target === pencil || e.target === blockBtn ) {
 			return;
 		}
 		var t = targetOf( e.target );
@@ -87,9 +129,19 @@
 		}
 	}, { passive: true } );
 
-	pencil.addEventListener( 'mouseenter', function () {
-		if ( target ) {
-			target.classList.add( 'mlg-hover' );
+	[ pencil, blockBtn ].forEach( function ( btn ) {
+		btn.addEventListener( 'mouseenter', function () {
+			if ( target ) {
+				target.classList.add( 'mlg-hover' );
+			}
+		} );
+	} );
+
+	blockBtn.addEventListener( 'click', function ( e ) {
+		e.preventDefault();
+		e.stopPropagation();
+		if ( blockAction ) {
+			send( { type: 'mlg-block', op: blockAction.op, o: blockAction.o } );
 		}
 	} );
 
@@ -201,10 +253,71 @@
 			eachTarget( msg.h, function ( el, attr ) {
 				if ( attr ) {
 					el.setAttribute( attr, text );
+				} else if ( blockTags[ msg.h ] ) {
+					el.innerHTML = blockHtml( text, blockTags[ msg.h ] );
 				} else {
 					el.textContent = text;
 				}
 			} );
+			// The text width changed: keep the pencil next to it.
+			if ( target && document.contains( target ) && pencil.style.display === 'block' ) {
+				placePencil( target );
+			}
+		}
+	} );
+
+	/* ---------- Blocks: placeholders back to the page's tags ---------- */
+	function esc( t ) {
+		var d = document.createElement( 'div' );
+		d.textContent = t;
+		return d.innerHTML;
+	}
+
+	function blockHtml( text, tags ) {
+		var parts = text.split( /(\{\/?\d+\/?\})/ );
+		var html = '';
+		parts.forEach( function ( p, i ) {
+			if ( i % 2 === 0 ) {
+				html += esc( p );
+				return;
+			}
+			var m = /^\{(\/?)(\d+)(\/?)\}$/.exec( p );
+			var tag = tags[ m[ 2 ] ];
+			if ( tag ) {
+				html += m[ 1 ] ? tag[ 1 ] : tag[ 0 ];
+			}
+		} );
+		return html;
+	}
+
+	/* ---------- Text added by scripts (dynamic.js) ---------- */
+	document.addEventListener( 'mlg-dynamic-strings', function ( e ) {
+		var added = [];
+		e.detail.forEach( function ( found ) {
+			var item = found.item;
+			if ( ! originals[ item.h ] ) {
+				originals[ item.h ] = item.o;
+				data.strings.push( item );
+				added.push( item );
+			}
+			found.jobs.forEach( function ( job ) {
+				if ( job.attr ) {
+					var marks = ( job.el.getAttribute( 'data-mlg-attr' ) || '' ).split( ';' ).filter( Boolean );
+					var mark = job.attr + ':' + item.h;
+					if ( marks.indexOf( mark ) === -1 ) {
+						marks.push( mark );
+						job.el.setAttribute( 'data-mlg-attr', marks.join( ';' ) );
+					}
+				} else if ( job.node.parentNode && job.node.parentNode.tagName !== 'MLG-T' ) {
+					var wrap = document.createElement( 'mlg-t' );
+					wrap.setAttribute( 'data-mlg-h', item.h );
+					job.node.parentNode.insertBefore( wrap, job.node );
+					wrap.appendChild( job.node );
+				}
+			} );
+		} );
+		if ( added.length ) {
+			send( { type: 'mlg-strings-added', strings: added } );
 		}
 	} );
 

@@ -126,11 +126,31 @@ class MLG_Translator {
 		$count      = count( $tokens );
 		$links      = $is_page && ! $is_default && MLG_Settings::get( 'force_custom_links' );
 
+		// Translation blocks: elements whose content can be translated as one string.
+		$candidates = array(); // start index => [ end index, key, tags ].
+		foreach ( $this->block_candidates( $tokens ) as $start => $end ) {
+			$built = MLG_Blocks::build( $tokens, $start, $end );
+			if ( $built ) {
+				$candidates[ $start ] = array( $end, $built[0], $built[1] );
+			}
+		}
+		$merged = array();
+		if ( $candidates ) {
+			$hashes = array();
+			foreach ( $candidates as $c ) {
+				$hashes[] = MLG_DB::hash( $c[1] );
+			}
+			$merged = MLG_DB::block_hashes( $hashes );
+		}
+		$block_jobs  = array(); // start index => [ end index, key, tags ].
+		$block_marks = array(); // start index => key (preview: blocks that can be merged).
+		$block_until = -1;
+
 		for ( $i = 0; $i < $count; $i++ ) {
 			$token = $tokens[ $i ];
 
 			if ( 0 === $i % 2 ) { // Text between tags.
-				if ( null !== $skip_tag || '' === $token ) {
+				if ( null !== $skip_tag || '' === $token || $i < $block_until ) {
 					continue;
 				}
 				$key = $this->normalize( $token );
@@ -240,6 +260,20 @@ class MLG_Translator {
 				$skip_tag   = $name;
 				$skip_depth = 1;
 			}
+
+			if ( isset( $candidates[ $i ] ) && null === $skip_tag && $i > $block_until ) {
+				list( $end, $key ) = $candidates[ $i ];
+				if ( isset( $merged[ MLG_DB::hash( $key ) ] ) ) {
+					$block_jobs[ $i ] = $candidates[ $i ];
+					$block_until      = $end;
+					$originals[ $key ] = 'block';
+					if ( null !== $mt_tag ) {
+						$no_mt[ $key ] = true;
+					}
+				} elseif ( $preview ) {
+					$block_marks[ $i ] = $key;
+				}
+			}
 		}
 
 		if ( ! $originals ) {
@@ -315,23 +349,56 @@ class MLG_Translator {
 			$tokens[ $i ] = $this->localize_tag_links( $tokens[ $i ], $lang );
 		}
 
+		// Blocks last: their placeholders are filled with the tags translated above.
+		$block_tags = array();
+		$escape     = function ( $text ) {
+			return $this->escape_text( $text );
+		};
+		foreach ( $block_jobs as $start => $job ) {
+			list( $end, $key, $tags ) = $job;
+			if ( $preview ) {
+				$block_tags[ $key ] = MLG_Blocks::tag_html( $tags, $tokens );
+			}
+			$inner = ! $is_default && isset( $translations[ $key ] ) ? MLG_Blocks::render( $translations[ $key ], $tags, $tokens, $escape ) : null;
+			if ( null !== $inner ) {
+				$tokens[ $start + 1 ] = $inner;
+				for ( $k = $start + 2; $k < $end; $k++ ) {
+					$tokens[ $k ] = '';
+				}
+			}
+			if ( $preview ) {
+				$tokens[ $start + 1 ] = '<mlg-t data-mlg-h="' . MLG_DB::hash( $key ) . '" data-mlg-block="1">' . $tokens[ $start + 1 ];
+				$tokens[ $end - 1 ]  .= '</mlg-t>';
+			}
+		}
+		$blocks = array();
+		foreach ( $block_marks as $start => $key ) {
+			$h              = MLG_DB::hash( $key );
+			$blocks[ $h ]   = $key;
+			$tokens[ $start ] = preg_replace( '~\s*(/?)>$~', ' data-mlg-block="' . $h . '"$1>', $tokens[ $start ], 1 );
+		}
+
 		$html = implode( '', $tokens );
-		return $preview ? $this->inject_preview( $html, $lang, $originals, $all ) : $html;
+		return $preview ? $this->inject_preview( $html, $lang, $originals, $all, $blocks, $block_tags ) : $html;
 	}
 
 	/**
 	 * Add the editor's string list and preview script to a page.
 	 */
-	private function inject_preview( $html, $lang, array $originals, array $all ) {
+	private function inject_preview( $html, $lang, array $originals, array $all, array $blocks = array(), array $block_tags = array() ) {
 		$strings = array();
 		foreach ( $originals as $original => $type ) {
-			$strings[] = array(
+			$item = array(
 				'h'    => MLG_DB::hash( $original ),
 				'o'    => $original,
 				'type' => $type,
 				't'    => isset( $all[ $original ]['t'] ) ? (object) $all[ $original ]['t'] : new stdClass(),
 				's'    => isset( $all[ $original ]['s'] ) ? (object) $all[ $original ]['s'] : new stdClass(),
 			);
+			if ( isset( $block_tags[ $original ] ) ) {
+				$item['tags'] = (object) $block_tags[ $original ];
+			}
+			$strings[] = $item;
 		}
 		$urls = array();
 		foreach ( MLG_Settings::languages() as $code => $l ) {
@@ -342,6 +409,11 @@ class MLG_Translator {
 			'url'     => MLG_Editor::clean_url( $this->router->current_url() ),
 			'urls'    => $urls,
 			'strings' => $strings,
+			'blocks'  => (object) $blocks,
+			'i18n'    => array(
+				'merge' => __( 'Translate entire block element', 'multilingual' ),
+				'split' => __( 'Split block to translate strings individually', 'multilingual' ),
+			),
 		);
 		$inject  = '<script type="application/json" id="mlg-preview-data">' . wp_json_encode( $data, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE ) . '</script>';
 		$inject .= '<link rel="stylesheet" href="' . esc_url( MLG_URL . 'assets/css/preview.css?ver=' . MLG_VERSION ) . '">';
@@ -349,6 +421,62 @@ class MLG_Translator {
 
 		$pos = strripos( $html, '</body>' );
 		return false === $pos ? $html . $inject : substr_replace( $html, $inject, $pos, 0 );
+	}
+
+	/**
+	 * Elements that contain only inline markup and text: start index => end index.
+	 */
+	private function block_candidates( array $tokens ) {
+		$frames  = array();
+		$out     = array();
+		$count   = count( $tokens );
+		$exclude = MLG_Settings::exclude_classes();
+		for ( $i = 1; $i < $count; $i += 2 ) {
+			$t = $tokens[ $i ];
+			if ( ! preg_match( '~^<(/?)([a-zA-Z][a-zA-Z0-9:-]*)~', $t, $m ) ) {
+				foreach ( $frames as $k => $f ) {
+					$frames[ $k ]['ok'] = false; // Comment, CDATA ...
+				}
+				continue;
+			}
+			$name   = strtolower( $m[2] );
+			$inline = in_array( $name, MLG_Blocks::INLINE_TAGS, true );
+			if ( '/' === $m[1] ) {
+				if ( in_array( $name, MLG_Blocks::BLOCK_TAGS, true ) ) {
+					for ( $k = count( $frames ) - 1; $k >= 0 && $frames[ $k ]['name'] !== $name; $k-- ) {
+						continue;
+					}
+					if ( $k >= 0 ) {
+						$frames = array_slice( $frames, 0, $k + 1 );
+						$f      = array_pop( $frames );
+						if ( $f['ok'] && $f['inline'] ) {
+							$out[ $f['start'] ] = $i;
+						}
+						continue;
+					}
+				}
+				if ( ! $inline ) {
+					foreach ( $frames as $k => $f ) {
+						$frames[ $k ]['ok'] = false;
+					}
+				}
+				continue;
+			}
+			if ( $frames ) {
+				$bad = ! $inline || $this->is_excluded( $this->parse_attributes( $t ), $exclude );
+				foreach ( $frames as $k => $f ) {
+					if ( $bad ) {
+						$frames[ $k ]['ok'] = false;
+					} else {
+						$frames[ $k ]['inline'] = true;
+					}
+				}
+			}
+			if ( in_array( $name, MLG_Blocks::BLOCK_TAGS, true ) && '/>' !== substr( $t, -2 ) ) {
+				$frames[] = array( 'name' => $name, 'start' => $i, 'ok' => true, 'inline' => false );
+			}
+		}
+		return $out;
 	}
 
 	/**

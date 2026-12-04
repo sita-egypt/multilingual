@@ -3,7 +3,7 @@
  * Database layer: original strings and their translations.
  *
  * Tables:
- *  {prefix}mlg_strings       id, hash (md5 of original), original, url, created
+ *  {prefix}mlg_strings       id, hash (md5 of original), original, url, is_block, created
  *  {prefix}mlg_translations  string_id, lang, translated, status (1 = machine, 2 = human), updated
  *
  * @package MultiLingual
@@ -39,9 +39,11 @@ class MLG_DB {
 				hash char(32) NOT NULL,
 				original longtext NOT NULL,
 				url varchar(255) NOT NULL DEFAULT '',
+				is_block tinyint(1) NOT NULL DEFAULT 0,
 				created datetime NOT NULL DEFAULT '1970-01-01 00:00:00',
 				PRIMARY KEY  (id),
-				UNIQUE KEY hash (hash)
+				UNIQUE KEY hash (hash),
+				KEY is_block (is_block)
 			) {$charset};"
 		);
 		dbDelta(
@@ -217,6 +219,11 @@ class MLG_DB {
 		if ( '' === trim( (string) $translated ) ) {
 			return $wpdb->delete( $t, array( 'string_id' => (int) $string_id, 'lang' => $lang ) );
 		}
+		// A block translation must keep the block's {n} placeholders.
+		$block = $wpdb->get_var( $wpdb->prepare( 'SELECT original FROM ' . self::strings_table() . ' WHERE id = %d AND is_block = 1', $string_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		if ( null !== $block && ! MLG_Blocks::valid( $block, $translated ) ) {
+			return false;
+		}
 		return $wpdb->replace(
 			$t,
 			array(
@@ -233,6 +240,101 @@ class MLG_DB {
 	public static function save_translation_for_original( $original, $lang, $translated, $status = self::STATUS_HUMAN ) {
 		$id = self::string_id( $original );
 		return $id ? self::save_translation( $id, $lang, $translated, $status ) : false;
+	}
+
+	/**
+	 * Which of the given hashes are merged translation blocks.
+	 *
+	 * @return array hash => true
+	 */
+	public static function block_hashes( array $hashes ) {
+		global $wpdb;
+		$out = array();
+		foreach ( array_chunk( array_values( array_unique( $hashes ) ), 300 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%s' ) );
+			foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SELECT hash FROM ' . self::strings_table() . " WHERE is_block = 1 AND hash IN ({$ph})", $chunk ) ) as $h ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
+				$out[ $h ] = true;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Merge (true) or split (false) a translation block.
+	 */
+	public static function set_block( $original, $is_block, $url = '' ) {
+		global $wpdb;
+		$id = self::string_id( $original, (bool) $is_block );
+		if ( $id ) {
+			$data = array( 'is_block' => $is_block ? 1 : 0 );
+			if ( $is_block && $url ) {
+				$data['url'] = substr( $url, 0, 255 );
+			}
+			$wpdb->update( self::strings_table(), $data, array( 'id' => $id ) );
+		}
+		return $id;
+	}
+
+	public static function is_block( $string_id ) {
+		global $wpdb;
+		return (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT is_block FROM ' . self::strings_table() . ' WHERE id = %d', $string_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	}
+
+	/**
+	 * Translation memory: translations of similar strings in a language.
+	 *
+	 * @return array[] [ 'o' => original, 't' => translation, 'score' => percent ], best first.
+	 */
+	public static function suggest( $original, $lang, $limit = 3, $min = 70 ) {
+		global $wpdb;
+		$original = (string) $original;
+		$len      = strlen( $original );
+		if ( $len < 3 || $len > 300 ) {
+			return array();
+		}
+		// Prefilter in SQL with the longest words, then score in PHP.
+		$plain = preg_replace( MLG_Blocks::PLACEHOLDER, ' ', $original );
+		$words = array_unique( preg_split( '/[^\p{L}\p{N}]+/u', $plain, -1, PREG_SPLIT_NO_EMPTY ) );
+		$words = array_filter(
+			$words,
+			function ( $w ) {
+				return ( function_exists( 'mb_strlen' ) ? mb_strlen( $w ) : strlen( $w ) ) >= 4;
+			}
+		);
+		usort(
+			$words,
+			function ( $a, $b ) {
+				return strlen( $b ) - strlen( $a );
+			}
+		);
+		$words = array_slice( $words, 0, 3 );
+		if ( ! $words ) {
+			return array();
+		}
+		$like = array();
+		$args = array( $lang, self::hash( $original ), (int) floor( $len * 0.5 ), (int) ceil( $len * 1.6 ) );
+		foreach ( $words as $w ) {
+			$like[] = 's.original LIKE %s';
+			$args[] = '%' . $wpdb->esc_like( $w ) . '%';
+		}
+		$sql  = 'SELECT s.original, tr.translated FROM ' . self::strings_table() . ' s INNER JOIN ' . self::translations_table() . ' tr ON tr.string_id = s.id AND tr.lang = %s'
+			. ' WHERE s.hash <> %s AND CHAR_LENGTH(s.original) BETWEEN %d AND %d AND (' . implode( ' OR ', $like ) . ') LIMIT 200';
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$out  = array();
+		$a    = strtolower( $original );
+		foreach ( (array) $rows as $row ) {
+			similar_text( $a, strtolower( $row->original ), $pct );
+			if ( $pct >= $min ) {
+				$out[] = array( 'o' => $row->original, 't' => $row->translated, 'score' => (int) round( $pct ) );
+			}
+		}
+		usort(
+			$out,
+			function ( $x, $y ) {
+				return $y['score'] - $x['score'];
+			}
+		);
+		return array_slice( $out, 0, $limit );
 	}
 
 	public static function delete_strings( array $ids ) {
@@ -294,7 +396,7 @@ class MLG_DB {
 		$total  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) {$from}", $vals ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		$limit  = max( 1, (int) $args['per_page'] );
 		$offset = max( 0, ( (int) $args['page'] - 1 ) * $limit );
-		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT s.id, s.original, s.url, tr.translated, tr.status {$from} ORDER BY s.id ASC LIMIT {$limit} OFFSET {$offset}", $vals ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT s.id, s.original, s.url, s.is_block, tr.translated, tr.status {$from} ORDER BY s.id ASC LIMIT {$limit} OFFSET {$offset}", $vals ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 
 		return array(
 			'rows'  => (array) $rows,

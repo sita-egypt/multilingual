@@ -36,6 +36,7 @@ defined( 'ABSPATH' ) || exit;
 			<section class="mlg-panel is-active" data-panel="page">
 				<label class="mlg-label" for="mlg-view-lang"><?php esc_html_e( 'View website in', 'multilingual' ); ?></label>
 				<select id="mlg-view-lang" class="mlg-input"></select>
+				<div class="mlg-progress" id="mlg-progress" hidden></div>
 
 				<label class="mlg-label" for="mlg-string-filter"><?php esc_html_e( 'Strings on this page', 'multilingual' ); ?></label>
 				<input type="search" id="mlg-string-filter" class="mlg-input" placeholder="<?php esc_attr_e( 'Filter strings…', 'multilingual' ); ?>">
@@ -77,6 +78,7 @@ defined( 'ABSPATH' ) || exit;
 					<div class="mlg-label"><?php esc_html_e( 'From original string', 'multilingual' ); ?></div>
 					<textarea id="mlg-original" class="mlg-input" readonly rows="2"></textarea>
 					<div class="mlg-meta"><span id="mlg-type"></span></div>
+					<p class="mlg-block-hint" id="mlg-block-hint" hidden></p>
 				</div>
 				<div id="mlg-targets"></div>
 			</section>

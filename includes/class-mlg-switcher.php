@@ -48,7 +48,7 @@ class MLG_Switcher {
 " . wp_strip_all_tags( (string) $s['ls_custom_css'] );
 	}
 
-	private function label( array $lang, $display = null ) {
+	public function label( array $lang, $display = null ) {
 		$display = $display ? $display : MLG_Settings::get( 'display', 'native' );
 		if ( 'code' === $display ) {
 			return strtoupper( $lang['slug'] );

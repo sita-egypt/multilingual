@@ -31,6 +31,8 @@ class MLG_Editor {
 		add_action( 'wp_ajax_mlg_editor_save', array( $this, 'ajax_save' ) );
 		add_action( 'wp_ajax_mlg_editor_search', array( $this, 'ajax_search' ) );
 		add_action( 'wp_ajax_mlg_editor_machine', array( $this, 'ajax_machine' ) );
+		add_action( 'wp_ajax_mlg_editor_suggest', array( $this, 'ajax_suggest' ) );
+		add_action( 'wp_ajax_mlg_editor_block', array( $this, 'ajax_block' ) );
 	}
 
 	public static function is_preview() {
@@ -141,6 +143,14 @@ class MLG_Editor {
 				'machine'      => __( 'Machine translation', 'multilingual' ),
 				'notTranslated' => __( 'Not translated', 'multilingual' ),
 				'to'           => __( 'To %s', 'multilingual' ),
+				'progress'     => __( 'This page is %1$s%% translated into %2$s.', 'multilingual' ),
+				'progressAll'  => __( 'Translation progress of this page:', 'multilingual' ),
+				'memory'       => __( 'Suggestions from translation memory', 'multilingual' ),
+				'useSuggestion' => __( 'Click to use this translation', 'multilingual' ),
+				'merge'        => __( 'Translate entire block element', 'multilingual' ),
+				'split'        => __( 'Split block to translate strings individually', 'multilingual' ),
+				'splitConfirm' => __( 'Split this block into smaller strings? Its block translation is kept, but no longer used.', 'multilingual' ),
+				'blockHint'    => __( 'Keep the {1}…{/1} markers around the words they wrap (links, bold text). They may move, but every marker must stay.', 'multilingual' ),
 				'types'        => array(
 					'text'        => __( 'Text', 'multilingual' ),
 					'title'       => __( 'Page title', 'multilingual' ),
@@ -151,6 +161,7 @@ class MLG_Editor {
 					'placeholder' => __( 'Placeholder', 'multilingual' ),
 					'aria-label'  => __( 'Accessibility label', 'multilingual' ),
 					'value'       => __( 'Button text', 'multilingual' ),
+					'block'       => __( 'Block (text with links or formatting)', 'multilingual' ),
 				),
 				'groups'       => array(
 					'text'  => __( 'Texts', 'multilingual' ),
@@ -186,6 +197,14 @@ class MLG_Editor {
 		}
 		$id    = MLG_DB::string_id( $original, true );
 		$langs = MLG_Settings::translation_languages();
+		$block = MLG_DB::is_block( $id );
+		foreach ( $items as $lang => $text ) {
+			$text = trim( (string) $text );
+			if ( $block && '' !== $text && ! MLG_Blocks::valid( $original, $text ) ) {
+				/* translators: %s: language name */
+				wp_send_json_error( array( 'message' => sprintf( __( '%s: keep every {1}…{/1} marker of the original, correctly nested.', 'multilingual' ), isset( $langs[ $lang ] ) ? $langs[ $lang ]['english'] : $lang ) ), 400 );
+			}
+		}
 		foreach ( $items as $lang => $text ) {
 			if ( isset( $langs[ $lang ] ) ) {
 				MLG_DB::save_translation( $id, $lang, wp_kses_post( trim( (string) $text ) ), MLG_DB::STATUS_HUMAN );
@@ -222,12 +241,41 @@ class MLG_Editor {
 				'h'    => MLG_DB::hash( $row->original ),
 				'o'    => $row->original,
 				'url'  => $row->url,
-				'type' => 'text',
+				'type' => empty( $row->is_block ) ? 'text' : 'block',
 				't'    => isset( $all[ (int) $row->id ]['t'] ) ? $all[ (int) $row->id ]['t'] : new stdClass(),
 				's'    => isset( $all[ (int) $row->id ]['s'] ) ? $all[ (int) $row->id ]['s'] : new stdClass(),
 			);
 		}
 		wp_send_json_success( array( 'rows' => $rows, 'total' => $res['total'], 'paged' => $paged ) );
+	}
+
+	/**
+	 * Translation memory: translations of similar strings.
+	 */
+	public function ajax_suggest() {
+		$this->check();
+		$original = isset( $_POST['original'] ) ? (string) wp_unslash( $_POST['original'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$langs    = MLG_Settings::translation_languages();
+		$out      = array();
+		foreach ( array_keys( $langs ) as $lang ) {
+			$out[ $lang ] = MLG_DB::suggest( $original, $lang );
+		}
+		wp_send_json_success( array( 'suggestions' => $out ) );
+	}
+
+	/**
+	 * Merge an element into one translation block, or split it again.
+	 */
+	public function ajax_block() {
+		$this->check();
+		$original = isset( $_POST['original'] ) ? trim( (string) wp_unslash( $_POST['original'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$op       = isset( $_POST['op'] ) ? sanitize_key( $_POST['op'] ) : '';
+		$url      = isset( $_POST['url'] ) ? MLG_Plugin::instance()->router->relative_path( esc_url_raw( wp_unslash( $_POST['url'] ) ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		if ( '' === $original || strlen( $original ) > 10000 || ! MLG_Blocks::is_key( $original ) || null === MLG_Blocks::placeholders( $original ) || ! in_array( $op, array( 'merge', 'split' ), true ) ) {
+			wp_send_json_error( array( 'message' => __( 'This element cannot be translated as a block.', 'multilingual' ) ), 400 );
+		}
+		MLG_DB::set_block( $original, 'merge' === $op, $url );
+		wp_send_json_success( array( 'h' => MLG_DB::hash( $original ) ) );
 	}
 
 	/**

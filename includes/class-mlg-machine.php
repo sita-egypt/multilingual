@@ -40,7 +40,11 @@ class MLG_Machine {
 		$out = array();
 		foreach ( array_chunk( $texts, 50 ) as $chunk ) {
 			// Sent as HTML so words from "Exclude strings from automatic translation" can be protected with translate="no".
-			$payload = array_map( array( __CLASS__, 'protect' ), $chunk );
+			// Translation blocks send their {n} placeholders as <span data-i="n"> so the engine keeps them.
+			$payload = array();
+			foreach ( $chunk as $text ) {
+				$payload[] = MLG_Blocks::is_key( $text ) ? MLG_Blocks::to_machine( $text, array( __CLASS__, 'protect' ) ) : self::protect( $text );
+			}
 			$result  = 'deepl' === MLG_Settings::get( 'mt_provider' )
 				? self::deepl( $payload, $source['mt'], $dest['mt'] )
 				: self::google( $payload, $source['mt'], $dest['mt'] );
@@ -49,9 +53,17 @@ class MLG_Machine {
 			}
 			self::record_usage( $chunk );
 			foreach ( $chunk as $i => $original ) {
-				if ( isset( $result[ $i ] ) && '' !== $result[ $i ] ) {
-					$out[ $original ] = trim( html_entity_decode( wp_strip_all_tags( $result[ $i ] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				if ( ! isset( $result[ $i ] ) || '' === $result[ $i ] ) {
+					continue;
 				}
+				if ( MLG_Blocks::is_key( $original ) ) {
+					$text = MLG_Blocks::from_machine( $result[ $i ] );
+					if ( MLG_Blocks::valid( $original, $text ) ) {
+						$out[ $original ] = $text;
+					}
+					continue;
+				}
+				$out[ $original ] = trim( html_entity_decode( wp_strip_all_tags( $result[ $i ] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 			}
 		}
 		return $out;
